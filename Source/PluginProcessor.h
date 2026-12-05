@@ -23,8 +23,8 @@
 #include "DSP/Effects/OTT_Multiband.h"
 #include "DSP/Effects/GlueCompressor.h"
 #include "DSP/Effects/Limiter.h"
-#include "DSP/Effects/ADAA_Saturation.h"
 #include "DSP/Effects/TransientShaper.h"
+#include "DSP/Effects/AllPassFilter.h"
 #include "DSP/BeforeAfterBypasser.h"
 #include "DSP/OfflineMixRenderer.h"
 
@@ -128,10 +128,12 @@ public:
 
     void updateRouteOrder(TargetRoute route, const std::vector<int>& activeEffectIndices);
 
-    AudioEffect* getTransientPoolInstance(int idx) const noexcept { return (idx >= 0 && idx < 7) ? transientPool[idx].get() : nullptr; }
-    AudioEffect* getTonalPoolInstance(int idx) const noexcept { return (idx >= 0 && idx < 7) ? tonalPool[idx].get() : nullptr; }
-    AudioEffect* getFullMixPoolInstance(int idx) const noexcept { return (idx >= 0 && idx < 7) ? fullMixPool[idx].get() : nullptr; }
-    AudioEffect* getLayerPoolInstance(int idx) const noexcept { return (idx >= 0 && idx < 7) ? layerPool[idx].get() : nullptr; }
+    static constexpr int kNumEffects = 8;
+
+    AudioEffect* getTransientPoolInstance(int idx) const noexcept { return (idx >= 0 && idx < kNumEffects) ? transientPool[idx].get() : nullptr; }
+    AudioEffect* getTonalPoolInstance(int idx) const noexcept { return (idx >= 0 && idx < kNumEffects) ? tonalPool[idx].get() : nullptr; }
+    AudioEffect* getFullMixPoolInstance(int idx) const noexcept { return (idx >= 0 && idx < kNumEffects) ? fullMixPool[idx].get() : nullptr; }
+    AudioEffect* getLayerPoolInstance(int idx) const noexcept { return (idx >= 0 && idx < kNumEffects) ? layerPool[idx].get() : nullptr; }
 
     const std::vector<int>& getEffectOrder(TargetRoute route) const noexcept
     {
@@ -299,10 +301,10 @@ private:
 
     std::atomic<bool> isSyncingXover{ false };
 
-    std::unique_ptr<AudioEffect> transientPool[7];
-    std::unique_ptr<AudioEffect> tonalPool[7];
-    std::unique_ptr<AudioEffect> fullMixPool[7];
-    std::unique_ptr<AudioEffect> layerPool[7];
+    std::unique_ptr<AudioEffect> transientPool[kNumEffects];
+    std::unique_ptr<AudioEffect> tonalPool[kNumEffects];
+    std::unique_ptr<AudioEffect> fullMixPool[kNumEffects];
+    std::unique_ptr<AudioEffect> layerPool[kNumEffects];
 
     // エフェクト処理順を保持（エディタ再構築時にChipBarを復元するため）
     std::vector<int> transEffectOrder;
@@ -321,6 +323,7 @@ private:
         GlueCompressor*  glue = nullptr;
         Limiter*         lim = nullptr;
         TransientShaper* ts  = nullptr;
+        AllPassFilter*   apf = nullptr;
 
         // APVTS パラメータの std::atomic<float>* キャッシュ
         std::atomic<float>* satDrive = nullptr;
@@ -376,6 +379,14 @@ private:
         std::atomic<float>* tsAttack  = nullptr;
         std::atomic<float>* tsSustain = nullptr;
         std::atomic<float>* tsMix     = nullptr;
+
+        std::atomic<float>* apFreq    = nullptr;
+        std::atomic<float>* apAmount  = nullptr;
+        std::atomic<float>* apPinch   = nullptr;
+        std::atomic<float>* apMode    = nullptr;
+        std::atomic<float>* apGain    = nullptr;
+        std::atomic<float>* apClip    = nullptr;
+        std::atomic<float>* apMix     = nullptr;
     };
 
     LaneParamCache cachedLanes[4]; // 0=trans, 1=tonal, 2=full, 3=layer

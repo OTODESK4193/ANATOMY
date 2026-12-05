@@ -5,6 +5,7 @@
 #include "../Source/DSP/SampleTagAnalyzer.h"
 #include "../Source/DSP/AudioFileLoader.h"
 #include "../Source/DSP/PitchShiftEngine.h"
+#include "../Source/DSP/Effects/AllPassFilter.h"
 #include <iostream>
 #include <iomanip>
 #include <cmath>
@@ -545,6 +546,172 @@ int main()
                   << "  Resample +12st: " << freqRsmp << " Hz (exp 880)\n";
 
         if (!(okUp && okDn && okBurst && lenOk && freqUpOk && freqDnOk && latencyOk && rsmpOk))
+            allPassed = false;
+    }
+
+    // -------------------------------------------------------------------------
+    // TEST 8: AP_Filter (128段オールパス平坦性, 192kHz/20Hz/Q=10安定性, ×1↔×4無クリック, 群遅延一致)
+    // -------------------------------------------------------------------------
+    {
+        std::cout << "\n[Test 8] AP_Filter (128-Stage Cytomic TPT-SVF All-Pass Verification)\n";
+
+        // 8a. 128段 (×4) 定常オールパスエネルギー保存 (Parseval) & 周波数別振幅平坦性 (48kHz, fc=200Hz, Q=2.0)
+        const double sr48 = 48000.0;
+        AllPassFilter apf;
+        apf.prepare(sr48, 512);
+        apf.setActive(true);
+        apf.setFrequency(200.0f);
+        apf.setAmount(32);
+        apf.setCascadeMode(2); // x4 = 128 stages
+        apf.setPinch(2.0f);
+        apf.setOutputGainDb(0.0f);
+        apf.setSafetyClip(false);
+        apf.setMix(1.0f);
+        apf.snapParametersToTarget();
+
+        // 単一インパルス応答の全エネルギー (128段・6秒窓で完全減衰) -> 0.000 dB 誤差検証
+        const int impLen = static_cast<int>(6.0 * sr48);
+        juce::AudioBuffer<float> impBuf(2, impLen);
+        impBuf.clear();
+        impBuf.setSample(0, 0, 1.0f);
+        impBuf.setSample(1, 0, 1.0f);
+        auto tStart = std::chrono::steady_clock::now();
+        apf.process(impBuf);
+        auto tEnd = std::chrono::steady_clock::now();
+        const double cpuPct = (std::chrono::duration<double>(tEnd - tStart).count() / 6.0) * 100.0;
+
+        double impEnergy = 0.0;
+        bool impFinite = true;
+        for (int i = 0; i < impLen; ++i)
+        {
+            const float v = impBuf.getSample(0, i);
+            if (!std::isfinite(v)) { impFinite = false; break; }
+            impEnergy += static_cast<double>(v) * v;
+        }
+        const double flatErrDb = (impEnergy > 0.0) ? std::abs(10.0 * std::log10(impEnergy)) : 999.0;
+        const bool flatOk = impFinite && (flatErrDb < 0.005) && (cpuPct < 5.0);
+
+        // 8b. 極限安定性: 192 kHz / 20 Hz / Q = 10.0 / 128段 + 不規則ブロック長 (1, 3, 17, 64, 512)
+        AllPassFilter apfExt;
+        apfExt.prepare(192000.0, 512);
+        apfExt.setActive(true);
+        apfExt.setFrequency(20.0f);
+        apfExt.setAmount(32);
+        apfExt.setCascadeMode(2); // 128 stages
+        apfExt.setPinch(10.0f);
+        apfExt.setSafetyClip(true);
+        apfExt.setMix(1.0f);
+        apfExt.snapParametersToTarget();
+
+        bool extFinite = true;
+        float extPeak = 0.0f;
+        const int blockSizes[] = { 1, 3, 17, 64, 512, 31, 32, 33 };
+        for (int b = 0; b < 40; ++b)
+        {
+            const int bs = blockSizes[b % 8];
+            juce::AudioBuffer<float> blk(2, bs);
+            for (int i = 0; i < bs; ++i)
+            {
+                const float s = 0.6f * std::sin(2.0f * static_cast<float>(kPi) * 60.0f * static_cast<float>(b * 64 + i) / 192000.0f);
+                blk.setSample(0, i, s);
+                blk.setSample(1, i, s);
+            }
+            // 途中で Q = 10.0 -> 0.5 急減させてスパイク保護も同時に検証
+            if (b == 20) apfExt.setPinch(0.5f);
+            apfExt.process(blk);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < bs; ++i)
+                {
+                    const float v = blk.getSample(ch, i);
+                    if (!std::isfinite(v)) extFinite = false;
+                    extPeak = std::max(extPeak, std::abs(v));
+                }
+        }
+        const bool extOk = extFinite && (extPeak <= 1.001f);
+
+        // 8c. ×1 (32段) -> ×4 (128段) 切替時の無クリック検証 (異常スパイクなし)
+        AllPassFilter apfSw;
+        apfSw.prepare(sr48, 256);
+        apfSw.setActive(true);
+        apfSw.setFrequency(200.0f);
+        apfSw.setAmount(32);
+        apfSw.setCascadeMode(0); // x1
+        apfSw.setPinch(1.5f);
+        apfSw.setSafetyClip(false);
+        apfSw.setMix(1.0f);
+        apfSw.snapParametersToTarget();
+
+        float maxStepDiff = 0.0f;
+        float prevY = 0.0f;
+        bool hasPrev = false;
+        for (int blkIdx = 0; blkIdx < 40; ++blkIdx)
+        {
+            if (blkIdx == 15) apfSw.setCascadeMode(2); // x1 -> x4
+            if (blkIdx == 28) apfSw.setCascadeMode(0); // x4 -> x1
+            juce::AudioBuffer<float> blk(2, 128);
+            for (int i = 0; i < 128; ++i)
+            {
+                const int gIdx = blkIdx * 128 + i;
+                const float s = 0.5f * std::sin(2.0f * static_cast<float>(kPi) * 200.0f * static_cast<float>(gIdx) / static_cast<float>(sr48));
+                blk.setSample(0, i, s);
+                blk.setSample(1, i, s);
+            }
+            apfSw.process(blk);
+            if (blkIdx >= 5)
+            {
+                for (int i = 0; i < 128; ++i)
+                {
+                    const float y = blk.getSample(0, i);
+                    if (hasPrev) maxStepDiff = std::max(maxStepDiff, std::abs(y - prevY));
+                    prevY = y;
+                    hasPrev = true;
+                }
+            }
+        }
+        const bool swOk = (maxStepDiff < 0.05f);
+
+        // 8d. 群遅延閉形式との物理一致検証 (fc=1000Hz, Q=1.0, N=32 -> 理論遅延 20.37ms)
+        AllPassFilter apfGd;
+        apfGd.prepare(sr48, 512);
+        apfGd.setActive(true);
+        apfGd.setFrequency(1000.0f);
+        apfGd.setAmount(32);
+        apfGd.setCascadeMode(0);
+        apfGd.setPinch(1.0f);
+        apfGd.setSafetyClip(false);
+        apfGd.setMix(1.0f);
+        apfGd.snapParametersToTarget();
+
+        const int gdLen = static_cast<int>(0.25 * sr48);
+        const int burstPos = static_cast<int>(0.05 * sr48);
+        juce::AudioBuffer<float> gdBuf(2, gdLen);
+        gdBuf.clear();
+        for (int i = -480; i <= 480; ++i)
+        {
+            const float win = 0.5f * (1.0f + std::cos(static_cast<float>(kPi) * static_cast<float>(i) / 480.0f));
+            const float v = win * std::sin(2.0f * static_cast<float>(kPi) * 1000.0f * static_cast<float>(burstPos + i) / static_cast<float>(sr48));
+            gdBuf.setSample(0, burstPos + i, v);
+            gdBuf.setSample(1, burstPos + i, v);
+        }
+        apfGd.process(gdBuf);
+
+        double wSum = 0.0, wpSum = 0.0;
+        for (int i = 0; i < gdLen; ++i)
+        {
+            const double e = static_cast<double>(gdBuf.getSample(0, i)) * gdBuf.getSample(0, i);
+            wSum += e;
+            wpSum += static_cast<double>(i) * e;
+        }
+        const double measuredDelayMs = ((wpSum / wSum) - static_cast<double>(burstPos)) * 1000.0 / sr48;
+        const double theoryDelayMs = 32.0 * AllPassFilter::computeStageGroupDelaySec(1000.0, 1000.0, 1.0) * 1000.0;
+        const bool gdOk = std::abs(measuredDelayMs - theoryDelayMs) < 1.0;
+
+        std::cout << "  128-stage Energy Err : " << flatErrDb << " dB (CPU@48kHz stereo: " << cpuPct << "%)\n"
+                  << "  192kHz/20Hz/Q10->0.5 : finite=" << (extFinite ? "OK" : "NaN") << ", peak=" << extPeak << "\n"
+                  << "  x1<->x4 Click Metric : max |dy/dn| = " << maxStepDiff << "\n"
+                  << "  Group Delay (32@1kHz): measured=" << measuredDelayMs << " ms vs theory=" << theoryDelayMs << " ms\n";
+
+        if (!(flatOk && extOk && swOk && gdOk))
             allPassed = false;
     }
 

@@ -392,6 +392,7 @@ void AnatomyAudioProcessorEditor::timerCallback()
     audioProcessor.handleAsyncReanalysis();
     audioProcessor.flushPendingExports();
     separationBar.syncFromProcessor();
+    fxRackView.synchronizeDetailsFromParameters();
 
     // 波形バッファの取得と更新（新規レンダ完了時のみバッファと波形を再生成）
     juce::AudioBuffer<float> tempTrans, tempTonal, tempFullMix, tempLayer;

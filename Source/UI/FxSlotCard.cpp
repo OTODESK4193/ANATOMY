@@ -21,6 +21,7 @@ FxSlotCard::FxSlotCard(AnatomyAudioProcessor& processor, int slotIndex,
     typeBox.addItem("Glue Comp", 6);
     typeBox.addItem("Limiter", 7);
     typeBox.addItem("Transient Shaper", 8);
+    typeBox.addItem("AP_Filter", 9);
     typeBox.setSelectedId(1, juce::dontSendNotification);
 
     typeBox.onChange = [this]
@@ -125,10 +126,18 @@ void FxSlotCard::setEffectType(int fxType)
                 proc.apvts, pre + "OttDepth", amountKnob);
         }
 
+        s2AmountLabel.setText("S2 DEPTH", juce::dontSendNotification);
+        s2AmountLabel.setColour(juce::Label::textColourId, AnatomyColors::babyBlue.withAlpha(0.85f));
+        s2AmountKnob.setColour(juce::Slider::rotarySliderFillColourId, AnatomyColors::babyBlue);
         s2AmountKnob.setVisible(true);
         s2AmountKnob.setEnabled(true);
         s2AmountKnob.setAlpha(1.0f);
         s2AmountLabel.setVisible(true);
+        s2ToggleBtn.setClickingTogglesState(true);
+        s2ToggleBtn.setColour(juce::TextButton::buttonColourId, AnatomyColors::knobTrack);
+        s2ToggleBtn.setColour(juce::TextButton::textColourOffId, AnatomyColors::textDim.withAlpha(0.7f));
+        s2ToggleBtn.setColour(juce::TextButton::buttonOnColourId, AnatomyColors::babyBlue);
+        s2ToggleBtn.setColour(juce::TextButton::textColourOnId, juce::Colours::black);
         s2ToggleBtn.setVisible(true);
 
         if (proc.apvts.getParameter(pre + "Ott2Depth") != nullptr)
@@ -147,7 +156,52 @@ void FxSlotCard::setEffectType(int fxType)
         if (auto* p = proc.apvts.getRawParameterValue(pre + "Ott2On"))
             s2ToggleBtn.setButtonText(p->load() >= 0.5f ? "S2 ON" : "S2 OFF");
     }
-    else if (fxType >= 0 && fxType < 7)
+    else if (fxType == 7) // AP_Filter (2ノブ: FREQ + AMOUNT, 中央: x1/x2/x4 サイクルボタン)
+    {
+        juce::String pre = getPrefix();
+        amountLabel.setText("FREQ", juce::dontSendNotification);
+        amountLabel.setFont(juce::Font(juce::FontOptions(9.0f, juce::Font::bold)));
+        amountLabel.setColour(juce::Label::textColourId, AnatomyColors::mint.withAlpha(0.92f));
+        amountKnob.setColour(juce::Slider::rotarySliderFillColourId, AnatomyColors::mint);
+        amountKnob.setEnabled(true);
+        amountKnob.setAlpha(1.0f);
+
+        if (proc.apvts.getParameter(pre + "ApFreq") != nullptr)
+        {
+            amountAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
+                proc.apvts, pre + "ApFreq", amountKnob);
+        }
+
+        s2AmountLabel.setText("AMOUNT", juce::dontSendNotification);
+        s2AmountLabel.setColour(juce::Label::textColourId, AnatomyColors::accentFull.withAlpha(0.92f));
+        s2AmountKnob.setColour(juce::Slider::rotarySliderFillColourId, AnatomyColors::accentFull);
+        s2AmountKnob.setVisible(true);
+        s2AmountKnob.setEnabled(true);
+        s2AmountKnob.setAlpha(1.0f);
+        s2AmountLabel.setVisible(true);
+
+        if (proc.apvts.getParameter(pre + "ApAmount") != nullptr)
+        {
+            s2AmountAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
+                proc.apvts, pre + "ApAmount", s2AmountKnob);
+        }
+
+        s2ToggleBtn.setClickingTogglesState(false);
+        s2ToggleBtn.setToggleState(false, juce::dontSendNotification);
+        s2ToggleBtn.setVisible(true);
+        s2ToggleBtn.onClick = [this] {
+            juce::String pfx = getPrefix();
+            if (auto* param = proc.apvts.getParameter(pfx + "ApMode"))
+            {
+                const int cur = juce::roundToInt(param->convertFrom0to1(param->getValue()));
+                const int next = (cur + 1) % 3;
+                param->setValueNotifyingHost(param->convertTo0to1(static_cast<float>(next)));
+                syncDynamicIndicators();
+            }
+        };
+        syncDynamicIndicators();
+    }
+    else if (fxType >= 0 && fxType < AnatomyAudioProcessor::kNumEffects)
     {
         s2AmountKnob.setVisible(false);
         s2AmountLabel.setVisible(false);
@@ -242,12 +296,47 @@ void FxSlotCard::paint(juce::Graphics& g)
         g.fillRoundedRectangle(hx, 6.0f + (float)i * 3.5f, 12.0f, 1.5f, 0.75f);
 }
 
+void FxSlotCard::syncDynamicIndicators()
+{
+    const int fxType = getEffectType();
+    if (fxType == 7)
+    {
+        juce::String pre = getPrefix();
+        int modeIdx = 0;
+        if (auto* p = proc.apvts.getRawParameterValue(pre + "ApMode"))
+            modeIdx = juce::roundToInt(p->load(std::memory_order_relaxed));
+
+        const juce::String nextTxt = (modeIdx == 2) ? "x4" : ((modeIdx == 1) ? "x2" : "x1");
+        if (s2ToggleBtn.getButtonText() != nextTxt)
+        {
+            s2ToggleBtn.setButtonText(nextTxt);
+            const juce::Colour bgCol = (modeIdx == 2) ? AnatomyColors::rose.withAlpha(0.75f)
+                                     : ((modeIdx == 1) ? AnatomyColors::peach.withAlpha(0.75f)
+                                                       : AnatomyColors::knobTrack);
+            const juce::Colour txtCol = (modeIdx == 0) ? AnatomyColors::text : juce::Colours::black;
+            s2ToggleBtn.setColour(juce::TextButton::buttonColourId, bgCol);
+            s2ToggleBtn.setColour(juce::TextButton::textColourOffId, txtCol);
+            s2ToggleBtn.repaint();
+        }
+    }
+    else if (fxType == 3)
+    {
+        juce::String pre = getPrefix();
+        if (auto* p = proc.apvts.getRawParameterValue(pre + "Ott2On"))
+        {
+            const juce::String nextTxt = (p->load(std::memory_order_relaxed) >= 0.5f) ? "S2 ON" : "S2 OFF";
+            if (s2ToggleBtn.getButtonText() != nextTxt)
+                s2ToggleBtn.setButtonText(nextTxt);
+        }
+    }
+}
+
 void FxSlotCard::resized()
 {
     typeBox.setBounds(8, 28, getWidth() - 16, 22);
 
     int fxType = getEffectType();
-    if (fxType == 3) // OTT
+    if (fxType == 3 || fxType == 7) // OTT (S1/S2) または AP_Filter (FREQ + AMOUNT)
     {
         const int knobSize = 42;
         const int s1X = 14;

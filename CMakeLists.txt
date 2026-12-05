@@ -116,6 +116,9 @@ target_sources(${PROJECT_NAME} PRIVATE
     "Source/DSP/Effects/OTT_Multiband.h"
     "Source/DSP/Effects/GlueCompressor.h"
     "Source/DSP/Effects/Limiter.h"
+    "Source/DSP/Effects/TransientShaper.h"
+    "Source/DSP/Effects/Vec2d.h"
+    "Source/DSP/Effects/AllPassFilter.h"
     "Source/DSP/BeforeAfterBypasser.h"
     "Source/DSP/OfflineMixRenderer.h"
     "Source/UI/ColorPalette.h"
@@ -135,6 +138,7 @@ target_sources(${PROJECT_NAME} PRIVATE
     "Source/UI/SeparationBar.h"
     "Source/UI/FxSlotCard.h"
     "Source/UI/FxSlotCard.cpp"
+    "Source/UI/AllPassUiHelpers.h"
     "Source/UI/FxRackView.h"
     "Source/UI/FxRackView.cpp"
 )

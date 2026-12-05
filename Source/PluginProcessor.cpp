@@ -43,7 +43,8 @@ AnatomyAudioProcessor::AnatomyAudioProcessor()
         pool[4] = std::make_unique<GlueCompressor>();
         pool[5] = std::make_unique<Limiter>();
         pool[6] = std::make_unique<TransientShaper>();
-        for (int i = 0; i < 7; ++i) pool[i]->setTargetRoute(route);
+        pool[7] = std::make_unique<AllPassFilter>();
+        for (int i = 0; i < kNumEffects; ++i) pool[i]->setTargetRoute(route);
     };
 
     instantiatePool(transientPool, TargetRoute::Transient);
@@ -74,6 +75,11 @@ AnatomyAudioProcessor::AnatomyAudioProcessor()
                                  "transMixGain", "tonalMixGain",
                                  "layerGain", "layerOffset", "tonalDelay" };
     for (const auto& pid : ottParams) apvts.addParameterListener(pid, this);
+    for (const juce::String pre : { "trans", "tonal", "full", "layer" })
+    {
+        for (const char* suf : { "ApFreq", "ApAmount", "ApPinch", "ApMode", "ApGain", "ApClip", "ApMix" })
+            apvts.addParameterListener(pre + suf, this);
+    }
 
     synchronizePoolParameters();
     pitchBakeWorker.startThread(juce::Thread::Priority::normal);
@@ -126,6 +132,11 @@ AnatomyAudioProcessor::~AnatomyAudioProcessor()
                                  "transMixGain", "tonalMixGain",
                                  "layerGain", "layerOffset", "tonalDelay" };
     for (const auto& pid : ottParams) apvts.removeParameterListener(pid, this);
+    for (const juce::String pre : { "trans", "tonal", "full", "layer" })
+    {
+        for (const char* suf : { "ApFreq", "ApAmount", "ApPinch", "ApMode", "ApGain", "ApClip", "ApMix" })
+            apvts.removeParameterListener(pre + suf, this);
+    }
 
     // 3. メモリ解放
     for (auto* oldData : garbageBin) if (oldData != nullptr) delete oldData;
@@ -260,6 +271,27 @@ juce::AudioProcessorValueTreeState::ParameterLayout AnatomyAudioProcessor::creat
         params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ pre + "TsAttack",  1 }, pre + " Transient Attack",  -1.0f, 1.0f, 0.0f));
         params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ pre + "TsSustain", 1 }, pre + " Transient Sustain", -1.0f, 1.0f, 0.0f));
         params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ pre + "TsMix",     1 }, pre + " Transient Shaper Mix", 0.0f, 1.0f, 0.0f));
+
+        // AP_Filter (Kilohearts Disperser 型 ×1/×2/×4 最大128段オールパスフィルター)
+        auto apFreqRange  = juce::NormalisableRange<float>(20.0f, 20000.0f, 0.1f, 0.25f);
+        auto apPinchRange = juce::NormalisableRange<float>(0.5f, 10.0f, 0.001f, 0.30f);
+        auto apGainRange  = juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f);
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ pre + "ApFreq", 1 }, pre + " AP_Filter Frequency",
+            apFreqRange, 200.0f, juce::AudioParameterFloatAttributes().withLabel("Hz")));
+        params.push_back(std::make_unique<juce::AudioParameterInt>(
+            juce::ParameterID{ pre + "ApAmount", 1 }, pre + " AP_Filter Amount", 0, 32, 8));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ pre + "ApPinch", 1 }, pre + " AP_Filter Pinch", apPinchRange, 0.707f));
+        params.push_back(std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID{ pre + "ApMode", 1 }, pre + " AP_Filter Mode", juce::StringArray{ "x1", "x2", "x4" }, 0));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ pre + "ApGain", 1 }, pre + " AP_Filter Out Gain",
+            apGainRange, 0.0f, juce::AudioParameterFloatAttributes().withLabel("dB")));
+        params.push_back(std::make_unique<juce::AudioParameterBool>(
+            juce::ParameterID{ pre + "ApClip", 1 }, pre + " AP_Filter Safety Clip", true));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ pre + "ApMix", 1 }, pre + " AP_Filter Mix", 0.0f, 1.0f, 1.0f));
     }
 
     return { params.begin(), params.end() };
@@ -289,7 +321,7 @@ void AnatomyAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
         exportLanes[l].buffer.clear();
     }
 
-    for (int i = 0; i < 7; ++i)
+    for (int i = 0; i < kNumEffects; ++i)
     {
         transientPool[i]->prepare(sampleRate, safetyBufferSize);
         tonalPool[i]->prepare(sampleRate, safetyBufferSize);
@@ -351,6 +383,7 @@ void AnatomyAudioProcessor::initParamCache()
         c.glue = static_cast<GlueCompressor*>(pool[4].get());
         c.lim  = static_cast<Limiter*>(pool[5].get());
         c.ts   = static_cast<TransientShaper*>(pool[6].get());
+        c.apf  = static_cast<AllPassFilter*>(pool[7].get());
 
         c.satDrive = apvts.getRawParameterValue(pre + "SatDrive");
         c.satMix   = apvts.getRawParameterValue(pre + "SatMix");
@@ -411,6 +444,14 @@ void AnatomyAudioProcessor::initParamCache()
         c.tsAttack  = apvts.getRawParameterValue(pre + "TsAttack");
         c.tsSustain = apvts.getRawParameterValue(pre + "TsSustain");
         c.tsMix     = apvts.getRawParameterValue(pre + "TsMix");
+
+        c.apFreq    = apvts.getRawParameterValue(pre + "ApFreq");
+        c.apAmount  = apvts.getRawParameterValue(pre + "ApAmount");
+        c.apPinch   = apvts.getRawParameterValue(pre + "ApPinch");
+        c.apMode    = apvts.getRawParameterValue(pre + "ApMode");
+        c.apGain    = apvts.getRawParameterValue(pre + "ApGain");
+        c.apClip    = apvts.getRawParameterValue(pre + "ApClip");
+        c.apMix     = apvts.getRawParameterValue(pre + "ApMix");
     }
 
     cachedSepMode     = apvts.getRawParameterValue("sepMode");
@@ -524,6 +565,17 @@ void AnatomyAudioProcessor::synchronizePoolParameters() noexcept
             if (c.tsSustain) c.ts->setSustain(c.tsSustain->load());
             c.ts->setMix(c.tsMix->load());
         }
+
+        if (c.apf && c.apFreq)
+        {
+            c.apf->setFrequency(c.apFreq->load());
+            if (c.apAmount) c.apf->setAmount(static_cast<int>(std::round(c.apAmount->load())));
+            if (c.apPinch)  c.apf->setPinch(c.apPinch->load());
+            if (c.apMode)   c.apf->setCascadeMode(static_cast<int>(std::round(c.apMode->load())));
+            if (c.apGain)   c.apf->setOutputGainDb(c.apGain->load());
+            if (c.apClip)   c.apf->setSafetyClip(c.apClip->load() >= 0.5f);
+            if (c.apMix)    c.apf->setMix(c.apMix->load());
+        }
     }
 }
 
@@ -539,7 +591,7 @@ void AnatomyAudioProcessor::updateRouteOrder(TargetRoute route, const std::vecto
     sortedFX.reserve(activeEffectIndices.size());
     for (const int idx : activeEffectIndices)
     {
-        if (idx < 0 || idx >= 7) continue;
+        if (idx < 0 || idx >= kNumEffects) continue;
         if (route == TargetRoute::Transient)     sortedFX.push_back(transientPool[idx].get());
         else if (route == TargetRoute::Tonal)    sortedFX.push_back(tonalPool[idx].get());
         else if (route == TargetRoute::FullMix)  sortedFX.push_back(fullMixPool[idx].get());
@@ -2253,6 +2305,22 @@ void AnatomyAudioProcessor::applyEffectsOffline(juce::AudioBuffer<float>& buffer
             if (c.tsMix)     ts.setMix(c.tsMix->load());
             ts.process(buffer);
         }
+        else if (idx == 7) // AP_Filter (Kilohearts Disperser 型 ×1/×2/×4)
+        {
+            juce::ScopedNoDenormals noDenormals;
+            AllPassFilter apf;
+            apf.prepare(sr, numSamples);
+            apf.setActive(true);
+            if (c.apFreq)   apf.setFrequency(c.apFreq->load());
+            if (c.apAmount) apf.setAmount(static_cast<int>(std::round(c.apAmount->load())));
+            if (c.apPinch)  apf.setPinch(c.apPinch->load());
+            if (c.apMode)   apf.setCascadeMode(static_cast<int>(std::round(c.apMode->load())));
+            if (c.apGain)   apf.setOutputGainDb(c.apGain->load());
+            if (c.apClip)   apf.setSafetyClip(c.apClip->load() >= 0.5f);
+            if (c.apMix)    apf.setMix(c.apMix->load());
+            apf.snapParametersToTarget(); // オフライン描画・書き出しでは平滑化ランプ無しで先頭から即ターゲット適用
+            apf.process(buffer);
+        }
     }
 }
 
@@ -2286,8 +2354,9 @@ juce::File AnatomyAudioProcessor::createTemporaryWavForExport(int laneIndex)
     int rawMaxSamples = std::max({transSamples, tonalSamples, layerSamples});
     if (rawMaxSamples == 0) return {};
 
-    // エフェクトの余韻（Decay等）を含めるためにテイルを追加
-    int tailSamples = static_cast<int>(1.5 * sr);
+    // エフェクトの余韻（Decay・AP_Filter 群遅延等）を含めるためにテイルを動的計算
+    const double dynamicTailSec = std::clamp(std::max(1.5, getTailLengthSeconds()), 1.5, 10.0);
+    int tailSamples = static_cast<int>(dynamicTailSec * sr);
     int maxSamples = rawMaxSamples + tailSamples;
 
     // 1. レンダリング用のバッファと VoiceState の準備
@@ -2387,9 +2456,9 @@ juce::File AnatomyAudioProcessor::createTemporaryWavForExport(int laneIndex)
         // FullMix 専用 FX 適用！
         applyEffectsOffline(fullMixBuf, TargetRoute::FullMix, sr);
 
-        // FullMix の Start/End オフセットでトリミング
+        // FullMix の Start/End オフセットでトリミング (AP_Filter 動的テイル長も考慮)
         int fStartSmp = static_cast<int>((fullMixStartOffsetMs / 1000.0) * sr);
-        int fEndSmp = (fullMixEndOffsetMs > 0.0f) ? (static_cast<int>((fullMixEndOffsetMs / 1000.0) * sr) + static_cast<int>(1.5 * sr)) : maxSamples;
+        int fEndSmp = (fullMixEndOffsetMs > 0.0f) ? (static_cast<int>((fullMixEndOffsetMs / 1000.0) * sr) + tailSamples) : maxSamples;
 
         fStartSmp = juce::jlimit(0, maxSamples, fStartSmp);
         fEndSmp = juce::jlimit(fStartSmp, maxSamples, fEndSmp);
@@ -2409,6 +2478,27 @@ juce::File AnatomyAudioProcessor::createTemporaryWavForExport(int laneIndex)
 
     if (exportBuf.getNumSamples() == 0 || exportBuf.getNumChannels() == 0)
         return {};
+
+    // 長い動的テイル確保時、末尾の完全無音区間 (-90 dBFS 以下) を安全トリムしてファイル肥大化を防止
+    if (exportBuf.getNumSamples() > rawMaxSamples + static_cast<int>(0.25 * sr))
+    {
+        const int totalSmp = exportBuf.getNumSamples();
+        const int minKeep = std::min(totalSmp, rawMaxSamples + static_cast<int>(0.25 * sr));
+        int lastAudible = minKeep - 1;
+        for (int s = totalSmp - 1; s >= minKeep; --s)
+        {
+            float peak = 0.0f;
+            for (int ch = 0; ch < exportBuf.getNumChannels(); ++ch)
+                peak = std::max(peak, std::abs(exportBuf.getSample(ch, s)));
+            if (peak > 3.16e-5f) // -90 dBFS
+            {
+                lastAudible = std::min(totalSmp - 1, s + static_cast<int>(0.05 * sr));
+                break;
+            }
+        }
+        if (lastAudible + 1 < totalSmp)
+            exportBuf.setSize(exportBuf.getNumChannels(), lastAudible + 1, true, false, false);
+    }
 
     juce::File tempDir = juce::File::getSpecialLocation(juce::File::SpecialLocationType::tempDirectory);
     juce::String laneName = (laneIndex == 0 ? "FullMix" : (laneIndex == 1 ? "Transient" : (laneIndex == 2 ? "Tonal" : "Layer")));
@@ -2692,7 +2782,30 @@ const juce::String AnatomyAudioProcessor::getName() const { return "ANATOMY"; }
 bool AnatomyAudioProcessor::acceptsMidi() const { return true; }
 bool AnatomyAudioProcessor::producesMidi() const { return false; }
 bool AnatomyAudioProcessor::isMidiEffect() const { return false; }
-double AnatomyAudioProcessor::getTailLengthSeconds() const { return 0.0; }
+double AnatomyAudioProcessor::getTailLengthSeconds() const
+{
+    double maxTail = 0.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        const auto& c = cachedLanes[i];
+        if (c.apf != nullptr && c.apf->isActive() && c.apFreq != nullptr && c.apAmount != nullptr
+            && c.apPinch != nullptr && c.apMode != nullptr && c.apMix != nullptr)
+        {
+            const float mix = c.apMix->load(std::memory_order_relaxed);
+            if (mix <= 0.0001f) continue;
+            const int base = static_cast<int>(std::round(c.apAmount->load(std::memory_order_relaxed)));
+            const int mult = AllPassFilter::modeIndexToMultiplier(static_cast<int>(std::round(c.apMode->load(std::memory_order_relaxed))));
+            const int stages = std::clamp(base * mult, 0, AllPassFilter::MaxStages);
+            if (stages <= 0) continue;
+            const double gd = AllPassFilter::computeMaxGroupDelaySec(
+                stages,
+                static_cast<double>(c.apFreq->load(std::memory_order_relaxed)),
+                static_cast<double>(c.apPinch->load(std::memory_order_relaxed)));
+            maxTail = std::max(maxTail, std::min(20.0, gd * 2.5));
+        }
+    }
+    return maxTail;
+}
 int AnatomyAudioProcessor::getNumPrograms() { return 1; }
 int AnatomyAudioProcessor::getCurrentProgram() { return 0; }
 void AnatomyAudioProcessor::setCurrentProgram(int) {}
@@ -2737,9 +2850,9 @@ void AnatomyAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
     out.writeInt(static_cast<int>(apvtsBlock.getSize()));
     out.write(apvtsBlock.getData(), apvtsBlock.getSize());
 
-    // 2. マジックナンバーでオーディオデータセクション開始を明示 (ANA2 = Version 3: V1.3.0 Hybrid対応)
+    // 2. マジックナンバーでオーディオデータセクション開始を明示 (ANA2 = Version 4: V1.3.8 AP_Filter対応)
     out.writeInt(0x414E4132); // "ANA2"
-    out.writeInt(3);          // Version: 3
+    out.writeInt(4);          // Version: 4
 
     // 3. fileSampleRate
     out.writeDouble(fileSampleRate);
@@ -2798,11 +2911,11 @@ void AnatomyAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
     out.writeInt(currentSoloMode.load(std::memory_order_acquire));
 
     // 9. エフェクト処理順 & バイパス（isActive）状態（ChipBar復元用）
-    auto writeOrderAndActive = [&](const std::vector<int>& order, const std::unique_ptr<AudioEffect> pool[7])
+    auto writeOrderAndActive = [&](const std::vector<int>& order, const std::unique_ptr<AudioEffect> pool[kNumEffects])
     {
         out.writeInt(static_cast<int>(order.size()));
         for (int idx : order) out.writeInt(idx);
-        for (int i = 0; i < 7; ++i)
+        for (int i = 0; i < kNumEffects; ++i)
         {
             bool active = (pool[i] != nullptr) ? pool[i]->isActive() : true;
             out.writeBool(active);
@@ -2936,27 +3049,33 @@ void AnatomyAudioProcessor::setStateInformation(const void* data, int sizeInByte
         currentSoloMode.store(in.readInt(), std::memory_order_release);
     }
 
-    // 9. エフェクト処理順 & バイパス（isActive）状態の復元
-    auto readOrderAndActive = [&](std::vector<int>& order, const std::unique_ptr<AudioEffect> pool[7])
+    // 9. エフェクト処理順 & バイパス（isActive）状態の復元 (Version <= 3 は旧 7 FX 形式と後方互換)
+    const int savedFxCount = (version >= 4) ? kNumEffects : 7;
+    auto readOrderAndActive = [&](std::vector<int>& order, const std::unique_ptr<AudioEffect> pool[kNumEffects])
     {
         order.clear();
         if (in.isExhausted()) return;
         int count = in.readInt();
-        if (count < 0 || count > 7) return;
+        if (count < 0 || count > kNumEffects) return;
         order.reserve(static_cast<size_t>(count));
         for (int i = 0; i < count && !in.isExhausted(); ++i)
         {
             int idx = in.readInt();
-            if (idx >= 0 && idx < 7)
+            if (idx >= 0 && idx < kNumEffects)
                 order.push_back(idx);
         }
         if (version >= 2)
         {
-            for (int i = 0; i < 7 && !in.isExhausted(); ++i)
+            for (int i = 0; i < savedFxCount && !in.isExhausted(); ++i)
             {
                 bool active = in.readBool();
                 if (pool[i] != nullptr)
                     pool[i]->setActive(active);
+            }
+            for (int i = savedFxCount; i < kNumEffects; ++i)
+            {
+                if (pool[i] != nullptr)
+                    pool[i]->setActive(false);
             }
         }
     };
@@ -2971,7 +3090,7 @@ void AnatomyAudioProcessor::setStateInformation(const void* data, int sizeInByte
         {
             for (int idx : order)
             {
-                if (idx < 0 || idx >= 7) continue;
+                if (idx < 0 || idx >= kNumEffects) continue;
                 AudioEffect* fx = nullptr;
                 if (route == TargetRoute::Transient)     fx = transientPool[idx].get();
                 else if (route == TargetRoute::Tonal)    fx = tonalPool[idx].get();

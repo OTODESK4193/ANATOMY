@@ -8,6 +8,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "../PluginProcessor.h"
 #include "FxSlotCard.h"
+#include "AllPassUiHelpers.h"
 #include "ValueKnob.h"
 #include "ColorPalette.h"
 #include <array>
@@ -88,6 +89,14 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> ottPhaseModeAttachment;
     juce::TextButton ottXoverLinkBtn{ "XO LINK" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> ottXoverLinkAttachment;
+
+    // AP_Filter 専用コントロール (×2/×4 排他トグル, Safety Clip, 群遅延カーブ)
+    juce::TextButton apX2Btn{ "x2" };
+    juce::TextButton apX4Btn{ "x4" };
+    std::unique_ptr<MultiplierButtonAttachment> apModeAttachment;
+    juce::TextButton apClipBtn{ "SAFETY CLIP" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> apClipAttachment;
+    GroupDelayView apGroupDelayView;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FxRackView)
 };
