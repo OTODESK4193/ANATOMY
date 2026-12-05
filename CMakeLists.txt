@@ -92,6 +92,8 @@ target_sources(${PROJECT_NAME} PRIVATE
     "Source/DSP/HpssSeparator.cpp"
     "Source/DSP/Hybrid4DSeparator.h"
     "Source/DSP/Hybrid4DSeparator.cpp"
+    "Source/DSP/PitchShiftEngine.h"
+    "Source/DSP/PitchShiftEngine.cpp"
     "Source/DSP/SampleTagAnalyzer.h"
     "Source/DSP/SampleTagAnalyzer.cpp"
     "Source/DSP/SampleFolderManager.h"
@@ -163,6 +165,7 @@ add_executable(Hybrid4DTest
     Tests/Hybrid4DTest.cpp
     Source/DSP/HpssSeparator.cpp
     Source/DSP/Hybrid4DSeparator.cpp
+    Source/DSP/PitchShiftEngine.cpp
     Source/DSP/SampleTagAnalyzer.cpp
 )
 target_compile_definitions(Hybrid4DTest PRIVATE

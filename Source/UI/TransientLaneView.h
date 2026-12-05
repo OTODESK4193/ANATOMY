@@ -119,6 +119,10 @@ public:
             processor.apvts, "transPitch", knobPitch);
         attachGain = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
             processor.apvts, "transMixGain", knobGain);
+
+        addAndMakeVisible(pitchModeBtn);
+        attachPitchMode = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+            processor.apvts, "transPitchMode", pitchModeBtn);
     }
 
     ~TransientLaneView() override = default;
@@ -215,6 +219,7 @@ public:
 
         placeKnob(knobPitch, lblPitch, 0);
         placeKnob(knobGain,  lblGain,  1);
+        pitchModeBtn.setBounds(knobPitch.getRight() + 8, knobY + 30, 68, 22);
     }
 
     void mouseDown(const juce::MouseEvent&) override
@@ -355,12 +360,14 @@ private:
 
     ValueKnob knobPitch;
     ValueKnob knobGain;
+    PitchModeToggle pitchModeBtn{ [] { return AnatomyColors::accentTransient; } };
 
     juce::Label lblPitch;
     juce::Label lblGain;
 
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachPitch;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachGain;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachPitchMode;
 
     std::unique_ptr<juce::FileChooser> fileChooser;
 

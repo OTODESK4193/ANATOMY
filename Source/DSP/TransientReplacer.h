@@ -113,7 +113,7 @@ public:
         double holdSmpl = (static_cast<double>(clickHold) / 1000.0) * sourceSampleRate;
 
         double effectiveEnd = (holdSmpl > 0.0) ? std::min(endSmpl, startSmpl + holdSmpl) : endSmpl;
-        double readPos = startSmpl + clickReadIndex;
+        double readPos = startSmpl + (clickReadIndex * static_cast<double>(transScale));
 
         if (readPos < 0.0 || readPos >= effectiveEnd || readPos >= maxSamples - 1)
             return;
@@ -150,8 +150,8 @@ public:
 
         const float* srcL = replacedBuffer.getReadPointer(0);
         const float* srcR = (numChannels > 1) ? replacedBuffer.getReadPointer(1) : srcL;
-        outL = (srcL[index0] * (1.0f - frac) + srcL[index1] * frac) * transScale * fadeGain;
-        outR = (srcR[index0] * (1.0f - frac) + srcR[index1] * frac) * transScale * fadeGain;
+        outL = (srcL[index0] * (1.0f - frac) + srcL[index1] * frac) * fadeGain;
+        outR = (srcR[index0] * (1.0f - frac) + srcR[index1] * frac) * fadeGain;
     }
 
     float processSample(double clickReadIndex, double pitchRatio, float transScale,

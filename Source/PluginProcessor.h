@@ -8,6 +8,7 @@
 #include <atomic>
 #include <vector>
 #include "DSP/HpssSeparator.h"
+#include "DSP/PitchShiftEngine.h"
 #include "DSP/SampleFolderManager.h"
 #include "DSP/AuditionPlayer.h"
 #include "DSP/SharedSampleData.h"
@@ -98,6 +99,19 @@ public:
     SeparationParams buildCurrentSeparationParams() const noexcept;
     uint64_t getSeparationGeneration() const noexcept { return separationGeneration.load(std::memory_order_acquire); }
     void clearAllSamples();
+
+    PitchMode getLanePitchMode(int laneIndex) const noexcept
+    {
+        if (laneIndex == 1 && cachedTransPitchMode != nullptr)
+            return (cachedTransPitchMode->load(std::memory_order_relaxed) >= 0.5f) ? PitchMode::Stretch : PitchMode::Resample;
+        if (laneIndex == 2 && cachedTonalPitchMode != nullptr)
+            return (cachedTonalPitchMode->load(std::memory_order_relaxed) >= 0.5f) ? PitchMode::Stretch : PitchMode::Resample;
+        if (laneIndex == 3 && cachedLayerPitchMode != nullptr)
+            return (cachedLayerPitchMode->load(std::memory_order_relaxed) >= 0.5f) ? PitchMode::Stretch : PitchMode::Resample;
+        return (laneIndex == 1) ? PitchMode::Resample : PitchMode::Stretch;
+    }
+
+    bool isPitchBaking() const noexcept { return pitchBakingActive.load(std::memory_order_acquire); }
 
     int getSoloMode() const { return currentSoloMode.load(std::memory_order_acquire); }
     void setSoloMode(int mode);
@@ -370,7 +384,44 @@ private:
     std::atomic<float>* cachedHybridFocus = nullptr;
     std::atomic<float>* cachedHybridNoise = nullptr;
     std::atomic<float>* cachedHybridTight = nullptr;
+    std::atomic<float>* cachedTransPitchMode = nullptr;
+    std::atomic<float>* cachedTonalPitchMode = nullptr;
+    std::atomic<float>* cachedLayerPitchMode = nullptr;
     void initParamCache();
+
+    // --- Signalsmith Stretch 非同期ゼロレイテンシ・ピッチベイクワーカー ---
+    struct LanePitchBakeState
+    {
+        juce::AudioBuffer<float> bakedBuffer;
+        uint64_t sourceGen = 0;
+        uint64_t bakedSourceGen = 0;
+        float bakedSemitones = 0.0f;
+        bool valid = false;
+    };
+
+    class PitchBakeWorker final : public juce::Thread
+    {
+    public:
+        explicit PitchBakeWorker(AnatomyAudioProcessor& p)
+            : juce::Thread("AnatomyPitchBakeWorker"), owner(p) {}
+        void run() override { owner.runPitchBakeLoop(*this); }
+    private:
+        AnatomyAudioProcessor& owner;
+    };
+
+    void requestPitchBake(int laneIndex, bool immediate = false) noexcept;
+    void invalidateLanePitchBakeLocked(int laneIndex) noexcept;
+    void runPitchBakeLoop(juce::Thread& worker);
+    void ensureSyncPitchBakeForExport();
+
+    LanePitchBakeState pitchBakeStates[3]; // 0=Transient, 1=Tonal, 2=Layer (lock保護)
+    std::atomic<uint32_t> pendingPitchBakeMask{ 0 };
+    std::atomic<uint32_t> cancelPitchBakeMask{ 0 };
+    std::atomic<juce::int64> pitchBakeRequestTimeMs{ 0 };
+    std::atomic<bool> pitchBakeImmediate{ false };
+    std::atomic<bool> pitchBakeFinished{ false };
+    std::atomic<bool> pitchBakingActive{ false };
+    PitchBakeWorker pitchBakeWorker{ *this };
 
     // --- 複数参照フォルダ管理 & Random 抽選 (全レーン共通ライブラリ + タグ解析) ---
     SampleFolderManager sampleFolderManager;

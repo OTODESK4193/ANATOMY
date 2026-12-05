@@ -121,6 +121,10 @@ public:
             processor.apvts, "layerPitch", knobPitch);
         attachGain = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
             processor.apvts, "layerGain", knobGain);
+
+        addAndMakeVisible(pitchModeBtn);
+        attachPitchMode = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+            processor.apvts, "layerPitchMode", pitchModeBtn);
     }
 
     ~LayerLaneView() override = default;
@@ -206,6 +210,7 @@ public:
 
         lblPitch.setBounds(knobAreaX + knobW + 6, knobY, knobW, 14);
         knobPitch.setBounds(knobAreaX + knobW + 6, knobY + 16, knobW, 56);
+        pitchModeBtn.setBounds(knobPitch.getX() - 6, knobPitch.getBottom() + 4, 68, 20);
 
         lblGain.setBounds(knobAreaX + (knobW + 6) * 2, knobY, knobW, 14);
         knobGain.setBounds(knobAreaX + (knobW + 6) * 2, knobY + 16, knobW, 56);
@@ -351,6 +356,7 @@ private:
     ValueKnob knobOffset;
     ValueKnob knobPitch;
     ValueKnob knobGain;
+    PitchModeToggle pitchModeBtn{ [] { return AnatomyColors::peach; } };
 
     juce::Label lblOffset;
     juce::Label lblPitch;
@@ -359,6 +365,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachOffset;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachPitch;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachGain;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachPitchMode;
 
     std::unique_ptr<juce::FileChooser> fileChooser;
 

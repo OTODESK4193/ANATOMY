@@ -4,6 +4,7 @@
 #include "../Source/DSP/Hybrid4DSeparator.h"
 #include "../Source/DSP/SampleTagAnalyzer.h"
 #include "../Source/DSP/AudioFileLoader.h"
+#include "../Source/DSP/PitchShiftEngine.h"
 #include <iostream>
 #include <iomanip>
 #include <cmath>
@@ -454,6 +455,97 @@ int main()
                   << "  |  Resample 96k->44.1k finite (" << dst.getNumSamples() << " smp): "
                   << (allFinite ? "PASS" : "FAIL") << "\n";
         if (!ok6) allPassed = false;
+    }
+
+    // -------------------------------------------------------------------------
+    // TEST 7: PitchShiftEngine (Signalsmith Stretch ゼロレイテンシ & 周波数精度 + Resample)
+    // -------------------------------------------------------------------------
+    {
+        std::cout << "\n[Test 7] PitchShiftEngine (Signalsmith Stretch Zero-Latency & Resample)\n";
+
+        auto estimateDominantFreqHz = [&](const juce::AudioBuffer<float>& buf, int startSmp, int lenSmp) -> double {
+            // ゼロクロス周波数推定（単一正弦波の高速・高精度計測）
+            const float* p = buf.getReadPointer(0);
+            int crossings = 0;
+            int firstCross = -1, lastCross = -1;
+            const int endSmp = std::min(buf.getNumSamples() - 1, startSmp + lenSmp);
+            for (int i = std::max(1, startSmp); i < endSmp; ++i)
+            {
+                if (p[i - 1] <= 0.0f && p[i] > 0.0f)
+                {
+                    if (firstCross < 0) firstCross = i;
+                    lastCross = i;
+                    ++crossings;
+                }
+            }
+            if (crossings < 2 || lastCross <= firstCross) return 0.0;
+            return static_cast<double>(crossings - 1) * sr / static_cast<double>(lastCross - firstCross);
+        };
+
+        // 7a. 440Hz ステレオサイン波 -> +12st (880Hz) & -7st (293.66Hz)
+        const int N = static_cast<int>(0.6 * sr);
+        juce::AudioBuffer<float> sine440(2, N);
+        for (int i = 0; i < N; ++i)
+        {
+            const float v = 0.7f * static_cast<float>(std::sin(2.0 * kPi * 440.0 * static_cast<double>(i) / sr));
+            sine440.setSample(0, i, v);
+            sine440.setSample(1, i, v);
+        }
+
+        juce::AudioBuffer<float> stUp12, stDown7;
+        auto t0 = std::chrono::steady_clock::now();
+        const bool okUp = PitchShiftEngine::processStretchOffline(sine440, sr, +12.0f, false, stUp12);
+        auto t1 = std::chrono::steady_clock::now();
+        const bool okDn = PitchShiftEngine::processStretchOffline(sine440, sr, -7.0f, false, stDown7);
+        const double stretchMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+        const double freqUp = estimateDominantFreqHz(stUp12, N / 4, N / 2);
+        const double freqDn = estimateDominantFreqHz(stDown7, N / 4, N / 2);
+        const double expectedDn = 440.0 * std::pow(2.0, -7.0 / 12.0);
+
+        const bool lenOk = (stUp12.getNumSamples() == N && stDown7.getNumSamples() == N);
+        const bool freqUpOk = std::abs(freqUp - 880.0) < 15.0;
+        const bool freqDnOk = std::abs(freqDn - expectedDn) < 10.0;
+
+        // 7b. ゼロレイテンシ位置検証: t=100ms にトーンバーストを置き、+5st 後のエネルギー重心ズレを計測
+        const int burstCenter = static_cast<int>(0.100 * sr);
+        juce::AudioBuffer<float> burst(2, static_cast<int>(0.300 * sr));
+        burst.clear();
+        for (int i = -400; i <= 400; ++i)
+        {
+            const int idx = burstCenter + i;
+            const float win = 0.5f * (1.0f + std::cos(static_cast<float>(kPi) * static_cast<float>(i) / 400.0f));
+            const float v = win * static_cast<float>(std::sin(2.0 * kPi * 1000.0 * static_cast<double>(idx) / sr));
+            burst.setSample(0, idx, v);
+            burst.setSample(1, idx, v);
+        }
+
+        juce::AudioBuffer<float> burstOut;
+        const bool okBurst = PitchShiftEngine::processStretchOffline(burst, sr, +5.0f, true, burstOut);
+        double weightedPos = 0.0, weightSum = 0.0;
+        for (int i = 0; i < burstOut.getNumSamples(); ++i)
+        {
+            const double e = static_cast<double>(burstOut.getSample(0, i)) * burstOut.getSample(0, i);
+            weightedPos += static_cast<double>(i) * e;
+            weightSum += e;
+        }
+        const double outCenter = (weightSum > 1e-9) ? (weightedPos / weightSum) : 0.0;
+        const double latencyErrMs = std::abs(outCenter - static_cast<double>(burstCenter)) * 1000.0 / sr;
+        const bool latencyOk = (weightSum > 1.0 && latencyErrMs < 6.0);
+
+        // 7c. Resample (+12st -> 880Hz)
+        juce::AudioBuffer<float> rsmpBuf(sine440);
+        PitchShiftEngine::applyResampleInPlace(rsmpBuf, +12.0f, 0);
+        const double freqRsmp = estimateDominantFreqHz(rsmpBuf, N / 8, N / 4);
+        const bool rsmpOk = std::abs(freqRsmp - 880.0) < 10.0;
+
+        std::cout << "  Stretch +12st : " << freqUp << " Hz (exp 880, " << stretchMs << " ms)\n"
+                  << "  Stretch  -7st : " << freqDn << " Hz (exp " << expectedDn << ")\n"
+                  << "  Zero-Latency  : err = " << latencyErrMs << " ms (Transient Fast Preset)\n"
+                  << "  Resample +12st: " << freqRsmp << " Hz (exp 880)\n";
+
+        if (!(okUp && okDn && okBurst && lenOk && freqUpOk && freqDnOk && latencyOk && rsmpOk))
+            allPassed = false;
     }
 
     std::cout << "\n================================================================\n";

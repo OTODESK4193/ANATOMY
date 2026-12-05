@@ -26,7 +26,10 @@ public:
                      double transSr,
                      double tonalSr,
                      double layerSr,
-                     SeparationMode modeUsed)
+                     SeparationMode modeUsed,
+                     bool transBaked = false,
+                     bool tonalBaked = false,
+                     bool layerBaked = false)
         : transBuffer(std::move(activeTransToUse)),
           tonalBuffer(std::move(activeTonalToUse)),
           layerBuffer(std::move(activeLayerToUse)),
@@ -40,7 +43,10 @@ public:
           transSampleRate(transSr > 0.0 ? transSr : originalSampleRate),
           tonalSampleRate(tonalSr > 0.0 ? tonalSr : originalSampleRate),
           layerSampleRate(layerSr > 0.0 ? layerSr : originalSampleRate),
-          separationMode(modeUsed)
+          separationMode(modeUsed),
+          transPitchBaked(transBaked),
+          tonalPitchBaked(tonalBaked),
+          layerPitchBaked(layerBaked)
     {
     }
 
@@ -64,6 +70,10 @@ public:
     double getLayerSampleRate() const noexcept { return layerSampleRate; }
     SeparationMode getSeparationMode() const noexcept { return separationMode; }
 
+    bool isTransPitchBaked() const noexcept { return transPitchBaked; }
+    bool isTonalPitchBaked() const noexcept { return tonalPitchBaked; }
+    bool isLayerPitchBaked() const noexcept { return layerPitchBaked; }
+
 private:
     juce::AudioBuffer<float> transBuffer;
     juce::AudioBuffer<float> tonalBuffer;
@@ -81,6 +91,10 @@ private:
     double tonalSampleRate = 44100.0;
     double layerSampleRate = 44100.0;
     SeparationMode separationMode = SeparationMode::TimeDomain;
+
+    bool transPitchBaked = false;
+    bool tonalPitchBaked = false;
+    bool layerPitchBaked = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SharedSampleData)
 };

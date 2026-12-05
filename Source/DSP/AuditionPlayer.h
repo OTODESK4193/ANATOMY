@@ -237,7 +237,7 @@ private:
     static constexpr uint32_t kRetireMask = kRetireCapacity - 1;
 
     std::atomic<double> hostSampleRate{ 44100.0 };
-    std::atomic<float> targetGain{ 0.85f };
+    std::atomic<float> targetGain{ 0.40f };
     std::atomic<AuditionBuffer*> pendingBuffer{ nullptr };
     std::atomic<bool> stopRequested{ false };
     std::atomic<bool> playingFlag{ false };
@@ -248,7 +248,7 @@ private:
     bool isFadingOut = false;
     int fadeOutTotal = 128;
     int fadeOutRemaining = 0;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedGain{ 0.85f };
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedGain{ 0.40f };
 
     std::array<AuditionBuffer*, kRetireCapacity> retireRing{};
     std::atomic<uint32_t> retireWriteIdx{ 0 };

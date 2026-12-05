@@ -127,6 +127,10 @@ public:
             processor.apvts, "tonalPitch", knobPitch);
         attachGain = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
             processor.apvts, "tonalMixGain", knobGain);
+
+        addAndMakeVisible(pitchModeBtn);
+        attachPitchMode = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+            processor.apvts, "tonalPitchMode", pitchModeBtn);
     }
 
     ~TonalLaneView() override = default;
@@ -217,7 +221,13 @@ public:
 
         placeKnob(knobTonalDelay, lblTonalDelay, 0);
         placeKnob(knobRelease,    lblRelease,    1);
-        placeKnob(knobPitch,      lblPitch,      2);
+        {
+            const int px = 10 + 2 * kw;
+            const int knobX = px + 6;
+            lblPitch.setBounds(knobX - 4, knobY, 64, 14);
+            knobPitch.setBounds(knobX, knobY + 16, 56, 56);
+            pitchModeBtn.setBounds(knobPitch.getRight() + 4, knobY + 30, 56, 22);
+        }
         placeKnob(knobGain,       lblGain,       3);
     }
 
@@ -358,6 +368,7 @@ private:
     ValueKnob knobRelease;
     ValueKnob knobPitch;
     ValueKnob knobGain;
+    PitchModeToggle pitchModeBtn{ [] { return AnatomyColors::accentTonal; } };
 
     juce::Label lblTonalDelay;
     juce::Label lblRelease;
@@ -368,6 +379,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachRelease;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachPitch;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachGain;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachPitchMode;
 
     std::unique_ptr<juce::FileChooser> fileChooser;
 
