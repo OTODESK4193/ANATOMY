@@ -141,10 +141,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout AnatomyAudioProcessor::creat
     params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ "clickLength", 1 }, "Click Hold (ms)", 0.0f, 50.0f, 10.0f));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ "clickCurve", 1 }, "Sustain Fade-In (ms)", 1.0f, 100.0f, 5.0f));
 
-    // V1.3.0: 分離エンジンモード & 4軸ハイブリッドパラメータ
+    // V1.3.0: 分離エンジンモード & 4軸ハイブリッドパラメータ (新規デフォルト=Hybrid、旧セーブはTime互換復元)
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID{ "sepMode", 1 }, "Separation Mode",
-        juce::StringArray{ "Time", "Hybrid" }, 0));
+        juce::StringArray{ "Time", "Hybrid" }, 1));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "hybridSplit", 1 }, "Hybrid Split (%)", -100.0f, 100.0f, 0.0f));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(

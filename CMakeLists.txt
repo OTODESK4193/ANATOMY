@@ -90,6 +90,8 @@ target_sources(${PROJECT_NAME} PRIVATE
     Source/PluginEditor.h
     "Source/DSP/HpssSeparator.h"
     "Source/DSP/HpssSeparator.cpp"
+    "Source/DSP/Hybrid4DSeparator.h"
+    "Source/DSP/Hybrid4DSeparator.cpp"
     "Source/DSP/SampleFolderManager.h"
     "Source/DSP/SharedSampleData.h"
     "Source/DSP/VoiceState.h"
@@ -145,4 +147,27 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     juce::juce_graphics
     juce::juce_gui_basics
     juce::juce_gui_extra
+)
+
+# ==============================================================================
+# Hybrid 4D 分離エンジン定量検証テスト (オフライン DSP 検証用)
+# ==============================================================================
+add_executable(Hybrid4DTest
+    Tests/Hybrid4DTest.cpp
+    Source/DSP/HpssSeparator.cpp
+    Source/DSP/Hybrid4DSeparator.cpp
+)
+target_compile_definitions(Hybrid4DTest PRIVATE
+    JUCE_STANDALONE_APPLICATION=1
+    JUCE_USE_CURL=0
+)
+target_compile_options(Hybrid4DTest PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:
+        $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/O2 /fp:fast> /arch:AVX2 /wd4819 /utf-8
+    >
+)
+target_link_libraries(Hybrid4DTest PRIVATE
+    juce::juce_audio_basics
+    juce::juce_core
+    juce::juce_dsp
 )
