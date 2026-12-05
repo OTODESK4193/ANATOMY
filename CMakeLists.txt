@@ -92,7 +92,12 @@ target_sources(${PROJECT_NAME} PRIVATE
     "Source/DSP/HpssSeparator.cpp"
     "Source/DSP/Hybrid4DSeparator.h"
     "Source/DSP/Hybrid4DSeparator.cpp"
+    "Source/DSP/SampleTagAnalyzer.h"
+    "Source/DSP/SampleTagAnalyzer.cpp"
     "Source/DSP/SampleFolderManager.h"
+    "Source/DSP/SampleFolderManager.cpp"
+    "Source/DSP/AudioFileLoader.h"
+    "Source/DSP/AuditionPlayer.h"
     "Source/DSP/SharedSampleData.h"
     "Source/DSP/VoiceState.h"
     "Source/DSP/TransientReplacer.h"
@@ -123,6 +128,8 @@ target_sources(${PROJECT_NAME} PRIVATE
     "Source/UI/LayerLaneView.h"
     "Source/UI/FullMixLaneView.h"
     "Source/UI/FolderMenuHelper.h"
+    "Source/UI/SampleBrowserOverlay.h"
+    "Source/UI/SampleBrowserOverlay.cpp"
     "Source/UI/SeparationBar.h"
     "Source/UI/FxSlotCard.h"
     "Source/UI/FxSlotCard.cpp"
@@ -156,6 +163,7 @@ add_executable(Hybrid4DTest
     Tests/Hybrid4DTest.cpp
     Source/DSP/HpssSeparator.cpp
     Source/DSP/Hybrid4DSeparator.cpp
+    Source/DSP/SampleTagAnalyzer.cpp
 )
 target_compile_definitions(Hybrid4DTest PRIVATE
     JUCE_STANDALONE_APPLICATION=1
@@ -168,6 +176,7 @@ target_compile_options(Hybrid4DTest PRIVATE
 )
 target_link_libraries(Hybrid4DTest PRIVATE
     juce::juce_audio_basics
+    juce::juce_audio_formats
     juce::juce_core
     juce::juce_dsp
 )

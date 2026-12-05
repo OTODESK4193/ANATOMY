@@ -5,6 +5,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "BuildVersion.h"
+#include "DSP/AudioFileLoader.h"
 #include <cmath>
 #include <algorithm>
 
@@ -26,7 +27,8 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
       transientLane(p),
       tonalLane(p),
       layerLane(p),
-      fxRackView(p)
+      fxRackView(p),
+      sampleBrowser(p)
 {
     formatManager.registerBasicFormats();
     setLookAndFeel(&arcLookAndFeel);
@@ -51,23 +53,10 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
                     [this] { initializeAllLanes(); });
     };
 
+    loadButton.setTooltip("Open Smart Sample Browser for FullMix source");
     loadButton.onClick = [this]
     {
-        juce::File startDir;
-        auto lastFile = audioProcessor.getLastLoadedFile(0);
-        if (lastFile.existsAsFile())
-            startDir = lastFile.getParentDirectory();
-        else
-            startDir = juce::File::getSpecialLocation(juce::File::userMusicDirectory);
-
-        fileChooser = std::make_unique<juce::FileChooser>(
-            "Load an audio sample", startDir, "*.wav;*.aif;*.aiff;*.mp3;*.flac");
-        fileChooser->launchAsync(
-            juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-            [this](const juce::FileChooser& fc)
-            {
-                loadAudioFile(fc.getResult());
-            });
+        sampleBrowser.openForLane(0);
     };
 
     prevLoadBtn.onClick = [this] { navigateFullMixSample(false); };
@@ -147,6 +136,14 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
     layerLane.onSoloChanged = [this] {
         updateSoloButtonStates();
     };
+    layerLane.onBrowseRequested = [this] {
+        sampleBrowser.openForLane(3);
+    };
+    layerLane.onFoldersChanged = [this] {
+        transientLane.refreshFolderIndicators();
+        tonalLane.refreshFolderIndicators();
+        layerLane.refreshFolderIndicators();
+    };
     addAndMakeVisible(layerLane);
 
     // --- 3段目: TransientView & TonalView ---
@@ -170,6 +167,14 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
     transientLane.onSoloChanged = [this] {
         updateSoloButtonStates();
     };
+    transientLane.onBrowseRequested = [this] {
+        sampleBrowser.openForLane(1);
+    };
+    transientLane.onFoldersChanged = [this] {
+        transientLane.refreshFolderIndicators();
+        tonalLane.refreshFolderIndicators();
+        layerLane.refreshFolderIndicators();
+    };
     addAndMakeVisible(transientLane);
 
     tonalLane.onSelectLane = [this] {
@@ -192,6 +197,14 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
     tonalLane.onSoloChanged = [this] {
         updateSoloButtonStates();
     };
+    tonalLane.onBrowseRequested = [this] {
+        sampleBrowser.openForLane(2);
+    };
+    tonalLane.onFoldersChanged = [this] {
+        transientLane.refreshFolderIndicators();
+        tonalLane.refreshFolderIndicators();
+        layerLane.refreshFolderIndicators();
+    };
     addAndMakeVisible(tonalLane);
 
     // --- 4段目: Card FX Rack ---
@@ -203,6 +216,20 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
         repaint();
     };
     addAndMakeVisible(fxRackView);
+
+    // --- 独自スマートサンプルブラウザ (オーバーレイ) ---
+    sampleBrowser.onSampleChosen = [this](int laneIndex, const juce::File& file) {
+        if (laneIndex == 0)      loadAudioFile(file);
+        else if (laneIndex == 1) transientLane.loadSampleFile(file);
+        else if (laneIndex == 2) tonalLane.loadSampleFile(file);
+        else if (laneIndex == 3) layerLane.loadSampleFile(file);
+    };
+    sampleBrowser.onLibraryUpdated = [this] {
+        transientLane.refreshFolderIndicators();
+        tonalLane.refreshFolderIndicators();
+        layerLane.refreshFolderIndicators();
+    };
+    addChildComponent(sampleBrowser);
 
     updateSoloButtonStates();
 
@@ -356,14 +383,7 @@ void AnatomyAudioProcessorEditor::filesDropped(const juce::StringArray& files, i
 
     if (fullMixLane.getBounds().contains(dropPoint))
     {
-        std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
-        if (reader != nullptr)
-        {
-            juce::AudioBuffer<float> buffer((int)reader->numChannels, (int)reader->lengthInSamples);
-            reader->read(&buffer, 0, (int)reader->lengthInSamples, 0, true, true);
-            audioProcessor.startSeparation(buffer, reader->sampleRate);
-            wasProcessing = true;
-        }
+        loadAudioFile(file);
     }
 }
 
@@ -634,22 +654,26 @@ void AnatomyAudioProcessorEditor::resized()
 
     // --- 4段目: Card FX Rack ---
     fxRackView.setBounds(kMargin, curY, fullW, kFxH);
+
+    // --- 最前面スマートブラウザオーバーレイ ---
+    sampleBrowser.setBounds(getLocalBounds());
 }
 
 void AnatomyAudioProcessorEditor::loadAudioFile(const juce::File& file)
 {
-    if (file.existsAsFile())
-    {
-        std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
-        if (reader != nullptr)
-        {
-            juce::AudioBuffer<float> buffer((int)reader->numChannels, (int)reader->lengthInSamples);
-            reader->read(&buffer, 0, (int)reader->lengthInSamples, 0, true, true);
-            audioProcessor.startSeparation(buffer, reader->sampleRate);
-            audioProcessor.setLastLoadedFile(0, file);
-            wasProcessing = true;
-        }
-    }
+    auto reader = AudioFileLoader::openReader(file, formatManager);
+    if (reader == nullptr)
+        return;
+
+    const double sr = (reader->sampleRate > 0.0) ? reader->sampleRate : 44100.0;
+    const int maxAllowed = static_cast<int>(sr * 300.0); // 安全上限: 最大5分
+    juce::AudioBuffer<float> buffer;
+    if (!AudioFileLoader::readBufferSafe(*reader, buffer, maxAllowed, 2))
+        return;
+
+    audioProcessor.startSeparation(buffer, sr);
+    audioProcessor.setLastLoadedFile(0, file);
+    wasProcessing = true;
 }
 
 void AnatomyAudioProcessorEditor::navigateFullMixSample(bool isNext)

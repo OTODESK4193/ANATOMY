@@ -9,6 +9,7 @@
 #include <vector>
 #include "DSP/HpssSeparator.h"
 #include "DSP/SampleFolderManager.h"
+#include "DSP/AuditionPlayer.h"
 #include "DSP/SharedSampleData.h"
 #include "DSP/VoiceState.h"
 #include "DSP/TransientReplacer.h"
@@ -158,6 +159,9 @@ public:
     SampleFolderManager& getSampleFolderManager() noexcept { return sampleFolderManager; }
     const SampleFolderManager& getSampleFolderManager() const noexcept { return sampleFolderManager; }
 
+    AuditionPlayer& getAuditionPlayer() noexcept { return auditionPlayer; }
+    const AuditionPlayer& getAuditionPlayer() const noexcept { return auditionPlayer; }
+
     juce::File getRandomAudioFile(int laneIndex);
     juce::File getPreviousRandomAudioFile(int laneIndex);
 
@@ -233,7 +237,7 @@ private:
     std::atomic<bool> isAnalysisFinished{ false };
     std::atomic<bool> pendingClearVoices{ false };
     std::atomic<uint64_t> separationGeneration{ 0 };
-    SeparationMode lastSeparatedMode = SeparationMode::TimeDomain;
+    SeparationMode lastSeparatedMode = SeparationMode::Hybrid4D;
 
     double fileSampleRate = 44100.0;
     double customTransSampleRate = 44100.0;
@@ -368,8 +372,11 @@ private:
     std::atomic<float>* cachedHybridTight = nullptr;
     void initParamCache();
 
-    // --- 複数参照フォルダ管理 & Random 抽選 (Transient / Tonal / Layer) ---
+    // --- 複数参照フォルダ管理 & Random 抽選 (全レーン共通ライブラリ + タグ解析) ---
     SampleFolderManager sampleFolderManager;
+
+    // --- ブラウザ専用 RT安全ロックフリー試聴エンジン ---
+    AuditionPlayer auditionPlayer;
 
     // --- ディレクトリ走査キャッシュ (◀▶ サンプル切替高速化) ---
     juce::CriticalSection dirScanLock;

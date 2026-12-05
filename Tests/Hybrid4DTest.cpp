@@ -2,6 +2,8 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include "../Source/DSP/HpssSeparator.h"
 #include "../Source/DSP/Hybrid4DSeparator.h"
+#include "../Source/DSP/SampleTagAnalyzer.h"
+#include "../Source/DSP/AudioFileLoader.h"
 #include <iostream>
 #include <iomanip>
 #include <cmath>
@@ -311,6 +313,147 @@ int main()
 
         if (!(nLow < nMid && nMid < nHigh) || !(spLow < spHigh))
             allPassed = false;
+    }
+
+    // =========================================================================
+    // Test 5: SampleTagAnalyzer Pure Acoustic 7-Tag Classification (No Name Hint)
+    // =========================================================================
+    {
+        std::cout << "\n[Test 5] SampleTagAnalyzer 7-Tag Acoustic Classification (No filename hint)\n";
+        std::mt19937 rng(2026);
+        std::uniform_real_distribution<float> uni(-1.0f, 1.0f);
+
+        auto formatTags = [](uint32_t mask) {
+            std::string s;
+            for (uint32_t b : SampleTag::kAllBits)
+                if ((mask & b) != 0u) { if (!s.empty()) s += "|"; s += SampleTag::getName(b); }
+            return s;
+        };
+
+        auto runCase = [&](const char* name, const juce::AudioBuffer<float>& buf, double durSec, uint32_t expectedBit) {
+            SampleMetadata meta;
+            auto t0 = std::chrono::steady_clock::now();
+            SampleTagAnalyzer::analyzeBuffer(buf, sr, durSec, "unknown_sample.wav", meta);
+            auto t1 = std::chrono::steady_clock::now();
+            const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+            const bool hit = (meta.tagMask & expectedBit) != 0u;
+            std::cout << "  " << std::left << std::setw(18) << name
+                      << " -> [" << formatTags(meta.tagMask) << "]"
+                      << " (bright=" << meta.brightness << ", " << ms << " ms) "
+                      << (hit ? "OK" : "MISS") << "\n";
+            if (!hit) allPassed = false;
+        };
+
+        // 1. Short Click (TRANSIENT)
+        {
+            juce::AudioBuffer<float> b(1, static_cast<int>(0.08 * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i)
+                b.setSample(0, i, 0.9f * std::exp(-static_cast<float>(i) / static_cast<float>(0.004 * sr)) * uni(rng));
+            runCase("Short Click", b, 0.08, SampleTag::Transient);
+        }
+        // 2. Chord Pad (TONAL)
+        {
+            juce::AudioBuffer<float> b(1, static_cast<int>(1.5 * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i)
+            {
+                const double t = static_cast<double>(i) / sr;
+                const float v = static_cast<float>(0.3 * std::sin(2 * kPi * 440.0 * t)
+                                                 + 0.2 * std::sin(2 * kPi * 554.37 * t)
+                                                 + 0.2 * std::sin(2 * kPi * 659.25 * t));
+                b.setSample(0, i, v);
+            }
+            runCase("Chord Pad", b, 1.5, SampleTag::Tonal);
+        }
+        // 3. Sub Bass (BASS)
+        {
+            juce::AudioBuffer<float> b(1, static_cast<int>(1.0 * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i)
+            {
+                const double t = static_cast<double>(i) / sr;
+                const float v = static_cast<float>(0.85 * std::exp(-t / 0.6) * std::sin(2 * kPi * 55.0 * t));
+                b.setSample(0, i, v);
+            }
+            runCase("Sub Bass 55Hz", b, 1.0, SampleTag::Bass);
+        }
+        // 4. Snare / Perc (PERC)
+        {
+            juce::AudioBuffer<float> b(1, static_cast<int>(0.35 * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i)
+            {
+                const double t = static_cast<double>(i) / sr;
+                const float body = static_cast<float>(0.45 * std::exp(-t / 0.045) * std::sin(2 * kPi * 210.0 * t));
+                const float snap = static_cast<float>(0.55 * std::exp(-t / 0.075) * uni(rng));
+                b.setSample(0, i, body + snap);
+            }
+            runCase("Snare One-Shot", b, 0.35, SampleTag::Perc);
+        }
+        // 5. 120 BPM Drum Loop (LOOP)
+        {
+            juce::AudioBuffer<float> b(1, static_cast<int>(2.0 * sr));
+            b.clear();
+            for (int beat = 0; beat < 8; ++beat)
+            {
+                const int h0 = static_cast<int>((beat * 0.25) * sr);
+                for (int k = 0; k < static_cast<int>(0.08 * sr) && h0 + k < b.getNumSamples(); ++k)
+                {
+                    const double t = static_cast<double>(k) / sr;
+                    const float hit = (beat % 2 == 0)
+                        ? static_cast<float>(0.8 * std::exp(-t / 0.025) * std::sin(2 * kPi * (55.0 + 120.0 * std::exp(-t / 0.015)) * t))
+                        : static_cast<float>(0.65 * std::exp(-t / 0.03) * uni(rng));
+                    b.addSample(0, h0 + k, hit);
+                }
+            }
+            runCase("120BPM Loop", b, 2.0, SampleTag::Loop);
+        }
+        // 6. Riser Sweep (FX)
+        {
+            juce::AudioBuffer<float> b(1, static_cast<int>(1.6 * sr));
+            double ph = 0.0;
+            for (int i = 0; i < b.getNumSamples(); ++i)
+            {
+                const double u = static_cast<double>(i) / b.getNumSamples();
+                const double freq = 180.0 * std::pow(24.0, u);
+                ph += 2.0 * kPi * freq / sr;
+                const float env = static_cast<float>(u * u);
+                b.setSample(0, i, env * (0.5f * static_cast<float>(std::sin(ph)) + 0.35f * uni(rng)));
+            }
+            runCase("Riser Sweep", b, 1.6, SampleTag::FX);
+        }
+        // 7. Ambient Noise (TEXTURE)
+        {
+            juce::AudioBuffer<float> b(1, static_cast<int>(1.5 * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i)
+                b.setSample(0, i, 0.35f * uni(rng));
+            runCase("Ambient Texture", b, 1.5, SampleTag::Texture);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // TEST 6: AudioFileLoader (AppleDouble 除外 + 境界安全リサンプリング)
+    // -------------------------------------------------------------------------
+    {
+        std::cout << "\n[Test 6] AudioFileLoader System-File Filter & Safe Resampling\n";
+        const bool f1 = AudioFileLoader::isIgnoredSystemAudioFile(juce::File("C:\\Samples\\._VascularAnomaly2.wav"));
+        const bool f2 = AudioFileLoader::isIgnoredSystemAudioFile(juce::File("C:\\Samples\\__MACOSX\\Kick01.wav"));
+        const bool f3 = !AudioFileLoader::isIgnoredSystemAudioFile(juce::File("C:\\Samples\\VascularAnomaly2.wav"));
+        const bool f4 = AudioFileLoader::isIgnoredSystemAudioFile(juce::File("C:\\Samples\\.DS_Store.wav"));
+
+        juce::AudioBuffer<float> src(1, 97); // 極短 96kHz -> 44.1kHz リサンプル境界検証
+        for (int i = 0; i < src.getNumSamples(); ++i)
+            src.setSample(0, i, std::sin(static_cast<float>(i) * 0.25f));
+        juce::AudioBuffer<float> dst;
+        AudioFileLoader::resampleSafe(src, 96000.0, 44100.0, dst, 2);
+
+        bool allFinite = (dst.getNumChannels() == 2 && dst.getNumSamples() > 0);
+        for (int ch = 0; ch < dst.getNumChannels(); ++ch)
+            for (int i = 0; i < dst.getNumSamples(); ++i)
+                if (!std::isfinite(dst.getSample(ch, i))) allFinite = false;
+
+        const bool ok6 = f1 && f2 && f3 && f4 && allFinite;
+        std::cout << "  AppleDouble/MACOSX filter: " << ((f1 && f2 && f3 && f4) ? "PASS" : "FAIL")
+                  << "  |  Resample 96k->44.1k finite (" << dst.getNumSamples() << " smp): "
+                  << (allFinite ? "PASS" : "FAIL") << "\n";
+        if (!ok6) allPassed = false;
     }
 
     std::cout << "\n================================================================\n";

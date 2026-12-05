@@ -43,11 +43,15 @@ public:
 
         auto sName = processor.getCustomSampleName(1);
         browseBtn.setButtonText(sName.isNotEmpty() ? sName : "BROWSE");
-        browseBtn.onClick = [this] { openBrowser(); };
+        browseBtn.setTooltip("Open Smart Sample Browser (Transient priority)");
+        browseBtn.onClick = [this] {
+            if (onBrowseRequested) onBrowseRequested();
+            else openBrowser();
+        };
         addAndMakeVisible(browseBtn);
 
-        updateDirButtonText();
-        dirBtn.setTooltip("Manage multiple sample folders for Transient");
+        refreshFolderIndicators();
+        dirBtn.setTooltip("Manage shared sample folders & Random tag filter");
         dirBtn.onClick = [this] { openFolderMenu(); };
         addAndMakeVisible(dirBtn);
 
@@ -139,6 +143,14 @@ public:
         browseBtn.setButtonText("BROWSE");
     }
 
+    void loadSampleFile(const juce::File& file) { loadFile(file); }
+
+    void refreshFolderIndicators()
+    {
+        updateDirButtonText();
+        rndBtn.setTooltip(FolderMenuHelper::formatRndTooltip(processor.getSampleFolderManager(), 1));
+    }
+
     void setSelected(bool selected)
     {
         if (isSelected != selected)
@@ -226,6 +238,8 @@ public:
     std::function<void()> onSelectLane;
     std::function<void()> onSampleChanged;
     std::function<void()> onSoloChanged;
+    std::function<void()> onBrowseRequested;
+    std::function<void()> onFoldersChanged;
 
 private:
     void openBrowser()
@@ -288,7 +302,10 @@ private:
         FolderMenuHelper::showFolderPopupMenu(
             this, &dirBtn, fileChooser, processor.getSampleFolderManager(),
             1, "TRANSIENT", processor.getLastLoadedFile(1),
-            [this] { updateDirButtonText(); });
+            [this] {
+                refreshFolderIndicators();
+                if (onFoldersChanged) onFoldersChanged();
+            });
     }
 
     void loadRandomSample()
@@ -306,7 +323,8 @@ private:
             this, fileChooser, processor.getSampleFolderManager(),
             1, "TRANSIENT", initDir,
             [this] {
-                updateDirButtonText();
+                refreshFolderIndicators();
+                if (onFoldersChanged) onFoldersChanged();
                 auto picked = processor.getRandomAudioFile(1);
                 if (picked.existsAsFile()) loadFile(picked);
             });

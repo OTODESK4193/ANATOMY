@@ -18,6 +18,7 @@
 #include "UI/TonalLaneView.h"
 #include "UI/LayerLaneView.h"
 #include "UI/SeparationBar.h"
+#include "UI/SampleBrowserOverlay.h"
 #include "UI/FxRackView.h"
 #include <memory>
 
@@ -76,6 +77,9 @@ private:
 
     // --- 4段目: Card FX Rack ---
     FxRackView fxRackView;
+
+    // --- 独自スマートサンプルブラウザ (最前面オーバーレイ) ---
+    SampleBrowserOverlay sampleBrowser;
 
     std::unique_ptr<juce::TooltipWindow> tooltipWindow;
 

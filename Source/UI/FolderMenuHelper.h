@@ -1,7 +1,7 @@
 // ==========================================
 // File: FolderMenuHelper.h
 // Transient / Tonal / Layer 共通:
-// 複数参照フォルダ管理ポップアップ & 右クリックUndo対応 Random ボタン
+// ベクター矢印ボタン / 右クリックUndo対応Random / 全レーン共通ライブラリ管理メニュー
 // ==========================================
 #pragma once
 
@@ -69,7 +69,7 @@ private:
 
 /**
  * RandomSampleButton
- * 左クリック: ランダムサンプル抽選
+ * 左クリック: 登録フォルダ＋タグ連動ランダムサンプル抽選
  * 右クリック (または Shift+左クリック): 直前のランダムサンプルへ戻す (Undo)
  */
 class RandomSampleButton final : public juce::TextButton
@@ -78,18 +78,12 @@ public:
     explicit RandomSampleButton(const juce::String& text = "RND")
         : juce::TextButton(text)
     {
-        setTooltip("Random sample from registered folders (Right-click: Previous)");
+        setTooltip("Random sample from shared library (Right-click: Previous)");
     }
 
     void mouseUp(const juce::MouseEvent& e) override
     {
-        if (e.mods.isRightButtonDown())
-        {
-            if (getLocalBounds().contains(e.getPosition()) && onRightClick)
-                onRightClick();
-            return;
-        }
-        if (e.mods.isShiftDown())
+        if (e.mods.isRightButtonDown() || e.mods.isShiftDown())
         {
             if (getLocalBounds().contains(e.getPosition()) && onRightClick)
                 onRightClick();
@@ -103,11 +97,42 @@ public:
 
 namespace FolderMenuHelper
 {
+    inline juce::Colour getTagColour(uint32_t bit) noexcept
+    {
+        switch (bit)
+        {
+            case SampleTag::Transient: return AnatomyColors::mint;
+            case SampleTag::Tonal:     return AnatomyColors::pink;
+            case SampleTag::Bass:      return AnatomyColors::lavender;
+            case SampleTag::Perc:      return AnatomyColors::peach;
+            case SampleTag::Loop:      return AnatomyColors::babyBlue;
+            case SampleTag::FX:        return AnatomyColors::lilac;
+            case SampleTag::Texture:   return AnatomyColors::sage;
+            default:                   return AnatomyColors::text;
+        }
+    }
+
+    inline juce::String formatTagMaskSummary(uint32_t mask)
+    {
+        if (mask == SampleTag::None) return "ALL";
+        juce::StringArray parts;
+        for (uint32_t bit : SampleTag::kAllBits)
+            if ((mask & bit) != 0u)
+                parts.add(SampleTag::getShortBadge(bit));
+        return parts.isEmpty() ? "ALL" : parts.joinIntoString("+");
+    }
+
     inline juce::String formatDirButtonText(const SampleFolderManager& mgr, int laneIndex)
     {
-        const int total = mgr.getFolderCount(laneIndex);
+        const int total = mgr.getFolderCount();
         if (total <= 0) return "DIR";
         return "DIR:" + juce::String(mgr.getActiveFolderCount(laneIndex));
+    }
+
+    inline juce::String formatRndTooltip(const SampleFolderManager& mgr, int laneIndex)
+    {
+        const juce::String tagStr = formatTagMaskSummary(mgr.getRandomTagMask(laneIndex));
+        return "Random [" + tagStr + "] from active folders (Right-click: Previous)";
     }
 
     inline void launchAddFolderChooser(
@@ -124,7 +149,7 @@ namespace FolderMenuHelper
             : juce::File::getSpecialLocation(juce::File::userMusicDirectory);
 
         chooserSlot = std::make_unique<juce::FileChooser>(
-            "Add Sample Folder for " + laneTitle,
+            "Add Folder to Shared Sample Library (" + laneTitle + ")",
             startDir);
 
         juce::Component::SafePointer<juce::Component> safeOwner(owner);
@@ -152,25 +177,33 @@ namespace FolderMenuHelper
         const juce::File& currentSampleFile,
         std::function<void()> onFoldersUpdated)
     {
-        auto folders = mgr.getFolders(laneIndex);
+        auto folders = mgr.getFolders();
         const int totalFiles = mgr.getTotalCachedFileCount(laneIndex);
-        const bool scanning = mgr.isScanning(laneIndex);
+        const int analyzed = mgr.getAnalyzedFileCount();
+        const int totalLib = mgr.getTotalLibraryFileCount();
+        const bool scanning = mgr.isScanning();
+        const uint32_t rndMask = mgr.getRandomTagMask(laneIndex);
 
         juce::PopupMenu menu;
 
-        // ヘッダー情報
-        juce::String header = laneTitle + " FOLDERS  ("
+        juce::String header = "SHARED LIBRARY  ("
             + juce::String(mgr.getActiveFolderCount(laneIndex)) + "/" + juce::String(static_cast<int>(folders.size()))
-            + " active, " + (scanning ? "Scanning..." : (juce::String(totalFiles) + " files")) + ")";
+            + " active for " + laneTitle + ", "
+            + (scanning ? ("Tagging " + juce::String(analyzed) + "/" + juce::String(totalLib))
+                        : (juce::String(totalFiles) + " files"))
+            + ")";
         menu.addSectionHeader(header);
 
         constexpr int kIdAddFolder        = 1;
         constexpr int kIdAddCurrentFolder = 2;
-        constexpr int kIdRescan           = 3;
-        constexpr int kIdClearAll         = 4;
-        constexpr int kIdFolderBase       = 1000; // + idx*10 + action (0=toggle, 1=subfolders, 2=reveal, 3=remove)
+        constexpr int kIdRescanNew        = 3;
+        constexpr int kIdReanalyzeAll     = 4;
+        constexpr int kIdClearAll         = 5;
+        constexpr int kIdRndTagAll        = 200;
+        constexpr int kIdRndTagBase       = 201; // + tagIdx (0..6)
+        constexpr int kIdFolderBase       = 1000; // + idx*10 + action (0=toggle lane, 1=subfolders, 2=reveal, 3=remove)
 
-        menu.addItem(kIdAddFolder, "+ Add Folder...");
+        menu.addItem(kIdAddFolder, "+ Add Folder to Shared Library...");
 
         const bool hasCurrentParent = currentSampleFile.existsAsFile()
                                    && currentSampleFile.getParentDirectory().isDirectory();
@@ -178,6 +211,19 @@ namespace FolderMenuHelper
         {
             menu.addItem(kIdAddCurrentFolder,
                          "+ Add Current Folder (" + currentSampleFile.getParentDirectory().getFileName() + ")");
+        }
+
+        // --- RND タグ連動フィルタ サブメニュー ---
+        {
+            juce::PopupMenu rndSub;
+            rndSub.addItem(kIdRndTagAll, "All Tags (No Filter)", true, rndMask == SampleTag::None);
+            rndSub.addSeparator();
+            for (int t = 0; t < SampleTag::kNumTags; ++t)
+            {
+                const uint32_t bit = SampleTag::kAllBits[static_cast<size_t>(t)];
+                rndSub.addItem(kIdRndTagBase + t, SampleTag::getName(bit), true, (rndMask & bit) != 0u);
+            }
+            menu.addSubMenu("Random Tag Filter [" + formatTagMaskSummary(rndMask) + "]", rndSub);
         }
 
         menu.addSeparator();
@@ -190,39 +236,41 @@ namespace FolderMenuHelper
         {
             for (int i = 0; i < static_cast<int>(folders.size()); ++i)
             {
-                const auto& f = folders[(size_t)i];
+                const auto& f = folders[static_cast<size_t>(i)];
                 const juce::File dirFile(f.path);
                 const bool exists = dirFile.isDirectory();
+                const bool enabledHere = f.isEnabledForLane(laneIndex);
+
                 juce::String label = dirFile.getFileName();
                 if (label.isEmpty()) label = f.path;
                 label += "  (" + juce::String(f.cachedFileCount) + ")";
                 if (!exists) label += " [Missing]";
 
                 juce::PopupMenu sub;
-                sub.addItem(kIdFolderBase + i * 10 + 0, "Include in Random", true, f.enabled);
+                sub.addItem(kIdFolderBase + i * 10 + 0, "Active for " + laneTitle, true, enabledHere);
                 sub.addItem(kIdFolderBase + i * 10 + 1, "Include Subfolders", true, f.includeSubfolders);
                 sub.addSeparator();
                 sub.addItem(-1, f.path, false, false);
                 sub.addItem(kIdFolderBase + i * 10 + 2, "Reveal in Explorer", exists, false);
                 sub.addSeparator();
-                sub.addItem(kIdFolderBase + i * 10 + 3, "Remove Folder");
+                sub.addItem(kIdFolderBase + i * 10 + 3, "Remove from Shared Library");
 
-                // 親項目クリックで即座に ON/OFF 切替、ホバーで詳細サブメニュー
-                menu.addSubMenu(label, sub, true, nullptr, f.enabled, kIdFolderBase + i * 10 + 0);
+                menu.addSubMenu(label, sub, true, nullptr, enabledHere, kIdFolderBase + i * 10 + 0);
             }
         }
 
         if (!folders.empty())
         {
             menu.addSeparator();
-            menu.addItem(kIdRescan, "Rescan All Folders");
-            menu.addItem(kIdClearAll, "Clear All Folders");
+            menu.addItem(kIdRescanNew,    "Rescan Folders (New Files)");
+            menu.addItem(kIdReanalyzeAll, "Re-analyze All Auto Tags");
+            menu.addItem(kIdClearAll,     "Clear All Shared Folders");
         }
 
         juce::Component::SafePointer<juce::Component> safeOwner(owner);
         auto opts = juce::PopupMenu::Options()
                         .withTargetComponent(targetButton)
-                        .withMinimumWidth(240);
+                        .withMinimumWidth(260);
 
         menu.showMenuAsync(opts,
             [safeOwner, &chooserSlot, &mgr, laneIndex, laneTitle, currentSampleFile,
@@ -245,15 +293,34 @@ namespace FolderMenuHelper
                     if (onFoldersUpdated) onFoldersUpdated();
                     return;
                 }
-                if (result == kIdRescan)
+                if (result == kIdRescanNew)
                 {
-                    mgr.triggerRescan(laneIndex);
+                    mgr.triggerRescanAll(false);
+                    if (onFoldersUpdated) onFoldersUpdated();
+                    return;
+                }
+                if (result == kIdReanalyzeAll)
+                {
+                    mgr.triggerRescanAll(true);
                     if (onFoldersUpdated) onFoldersUpdated();
                     return;
                 }
                 if (result == kIdClearAll)
                 {
-                    mgr.clearFolders(laneIndex);
+                    mgr.clearAllFolders();
+                    if (onFoldersUpdated) onFoldersUpdated();
+                    return;
+                }
+                if (result == kIdRndTagAll)
+                {
+                    mgr.setRandomTagMask(laneIndex, SampleTag::None);
+                    if (onFoldersUpdated) onFoldersUpdated();
+                    return;
+                }
+                if (result >= kIdRndTagBase && result < kIdRndTagBase + SampleTag::kNumTags)
+                {
+                    const uint32_t bit = SampleTag::kAllBits[static_cast<size_t>(result - kIdRndTagBase)];
+                    mgr.toggleRandomTagBit(laneIndex, bit);
                     if (onFoldersUpdated) onFoldersUpdated();
                     return;
                 }
@@ -265,13 +332,13 @@ namespace FolderMenuHelper
                     if (idx >= 0 && idx < static_cast<int>(folders.size()))
                     {
                         if (action == 0)
-                            mgr.toggleFolderEnabled(laneIndex, idx);
+                            mgr.toggleFolderEnabledForLane(laneIndex, idx);
                         else if (action == 1)
-                            mgr.toggleIncludeSubfolders(laneIndex, idx);
+                            mgr.toggleIncludeSubfolders(idx);
                         else if (action == 2)
-                            juce::File(folders[(size_t)idx].path).revealToUser();
+                            juce::File(folders[static_cast<size_t>(idx)].path).revealToUser();
                         else if (action == 3)
-                            mgr.removeFolder(laneIndex, idx);
+                            mgr.removeFolder(idx);
 
                         if (onFoldersUpdated) onFoldersUpdated();
                     }

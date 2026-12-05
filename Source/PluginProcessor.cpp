@@ -6,6 +6,7 @@
 #include "DSP/Effects/OTT_Multiband.h"
 #include "DSP/Effects/GlueCompressor.h"
 #include "DSP/Effects/Limiter.h"
+#include "DSP/AudioFileLoader.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <cmath>
 #include <algorithm>
@@ -132,6 +133,7 @@ void AnatomyAudioProcessor::timerCallback()
 {
     handleAsyncReanalysis();
     flushPendingExports();
+    auditionPlayer.collectGarbage();
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout AnatomyAudioProcessor::createParameterLayout()
@@ -250,6 +252,7 @@ void AnatomyAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
 {
     currentSampleRate = sampleRate;
     separator.prepare(sampleRate);
+    auditionPlayer.prepare(sampleRate);
 
     float rampSamples = static_cast<float> (std::max(1.0, 0.0015 * sampleRate));
     releaseFactor = std::exp(std::log(0.001f) / rampSamples);
@@ -293,6 +296,7 @@ void AnatomyAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
 
 void AnatomyAudioProcessor::releaseResources()
 {
+    auditionPlayer.stop();
     activeVoice.reset();
     for (int i = 0; i < maxReleasingVoices; ++i)
         releasingVoices[i].reset();
@@ -757,13 +761,15 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
                 }
 
                 double exactSustainIdx = ((tonalStartOffsetMs / 1000.0f) * fileSampleRate) + activeVoice.sustainReadIndex;
-                bool tonalDone = (exactSustainIdx >= tonalEndSamples);
+                bool tonalDone = (tonalEndSamples <= 0.0f) || (exactSustainIdx >= tonalEndSamples);
                 
                 const int layerBufLen = (sd != nullptr) ? sd->getLayerBuffer().getNumSamples() : 0;
                 double exactLayerIdx = ((layerStartOffsetMs / 1000.0f) * fileSampleRate) + activeVoice.layerReadIndex;
                 float layerEndSamples = (layerEndOffsetMs > 0.0f) ? ((layerEndOffsetMs / 1000.0f) * static_cast<float>(fileSampleRate)) : static_cast<float>(layerBufLen);
                 bool layerDone = (layerBufLen == 0) || (exactLayerIdx >= layerEndSamples);
-                bool transDone = useTimeGate ? true : (exactClick >= transEndSamples);
+                bool transDone = (transEndSamples <= 0.0f)
+                               || (useTimeGate ? (activeVoice.clickReadIndex >= std::min(transHoldSamples, transEndSamples))
+                                               : (exactClick >= transEndSamples));
 
                 if ((tonalDone && layerDone && transDone) || activeVoice.releaseGain <= 0.001f || activeMuteGain <= 0.001f)
                 {
@@ -828,13 +834,15 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
                     }
 
                     double exactSustainIdx = ((tonalStartOffsetMs / 1000.0f) * fileSampleRate) + releasingVoices[i].sustainReadIndex;
-                    bool tonalDone = (exactSustainIdx >= tonalEndSamples);
+                    bool tonalDone = (tonalEndSamples <= 0.0f) || (exactSustainIdx >= tonalEndSamples);
 
                     const int layerBufLen = (sd != nullptr) ? sd->getLayerBuffer().getNumSamples() : 0;
                     double exactLayerIdx = ((layerStartOffsetMs / 1000.0f) * fileSampleRate) + releasingVoices[i].layerReadIndex;
                     float layerEndSamples = (layerEndOffsetMs > 0.0f) ? ((layerEndOffsetMs / 1000.0f) * static_cast<float>(fileSampleRate)) : static_cast<float>(layerBufLen);
                     bool layerDone = (layerBufLen == 0) || (exactLayerIdx >= layerEndSamples);
-                    bool transDone = useTimeGate ? true : (exactClick >= transEndSamples);
+                    bool transDone = (transEndSamples <= 0.0f)
+                                   || (useTimeGate ? (releasingVoices[i].clickReadIndex >= std::min(transHoldSamples, transEndSamples))
+                                                   : (exactClick >= transEndSamples));
 
                     if ((tonalDone && layerDone && transDone) || releasingVoices[i].releaseGain <= 0.001f || releasingMuteGain[i] <= 0.001f)
                     {
@@ -890,6 +898,7 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
             if (outR != nullptr && transR != nullptr && tonalR != nullptr)
                 outR[sample] = transR[sample] + tonalR[sample];
         }
+        auditionPlayer.processAndMix(buffer);
         return;
     }
 
@@ -984,6 +993,9 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
             }
         }
     }
+
+    // スマートブラウザの試聴音声を最下流へ加算（エクスポート録音には混入させない）
+    auditionPlayer.processAndMix(buffer);
 }
 
 void AnatomyAudioProcessor::generateVoiceSample(VoiceState& voice,
@@ -1735,6 +1747,7 @@ void AnatomyAudioProcessor::setOffsetsFromUI(int laneIndex, float startMs, float
         }
 
         // 2. オーディオスレッド向けのスナップショットを空にしてボイス停止要求
+        auditionPlayer.stop();
         pendingClearVoices.store(true, std::memory_order_release);
         SharedSampleData* oldData = masterSampleData.exchange(nullptr, std::memory_order_acq_rel);
         if (oldData != nullptr)
@@ -1839,7 +1852,7 @@ void AnatomyAudioProcessor::setOffsetsFromUI(int laneIndex, float startMs, float
             tSr      = hasCTrans ? customTransSampleRate : baseSr;
             oSr      = hasCTonal ? customTonalSampleRate : baseSr;
             lSr      = hasCLayer ? customLayerSampleRate : baseSr;
-            modeUsed = lastSeparatedMode;
+            modeUsed = (rawInputBuffer.getNumSamples() > 0) ? lastSeparatedMode : getSeparationMode();
         }
 
         SharedSampleData* newData = new SharedSampleData(
@@ -2835,7 +2848,14 @@ juce::File AnatomyAudioProcessor::getNeighborAudioFile(int laneIndex, bool isNex
         }
         else
         {
-            files = parentDir.findChildFiles(juce::File::findFiles, false, "*.wav;*.aif;*.aiff;*.flac;*.mp3");
+            auto rawFiles = parentDir.findChildFiles(juce::File::findFiles | juce::File::ignoreHiddenFiles,
+                                                     false, "*.wav;*.aif;*.aiff;*.flac;*.mp3");
+            files.ensureStorageAllocated(rawFiles.size());
+            for (const auto& f : rawFiles)
+            {
+                if (!AudioFileLoader::isIgnoredSystemAudioFile(f) && f.getSize() > 0)
+                    files.add(f);
+            }
             std::sort(files.begin(), files.end(), [](const juce::File& a, const juce::File& b) {
                 return a.getFileName().compareNatural(b.getFileName()) < 0;
             });
@@ -2880,20 +2900,19 @@ bool AnatomyAudioProcessor::loadCustomSampleFileFromUI(
     if (laneIndex < 1 || laneIndex > 3 || !file.existsAsFile())
         return false;
 
-    std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(file));
-    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->numChannels == 0)
+    auto reader = AudioFileLoader::openReader(file, fm);
+    if (reader == nullptr)
         return false;
 
     // 安全上限: 最大5分
-    const int maxAllowed = static_cast<int>(std::max(1.0, reader->sampleRate) * 300.0);
-    const int srcSamples = static_cast<int>(std::min<juce::int64>(reader->lengthInSamples, maxAllowed));
-    const int numCh = std::min<int>(static_cast<int>(reader->numChannels), 2);
     const double srcSr = (reader->sampleRate > 0.0) ? reader->sampleRate : 44100.0;
+    const int maxAllowed = static_cast<int>(srcSr * 300.0);
 
-    juce::AudioBuffer<float> rawBuf(numCh, srcSamples);
-    reader->read(&rawBuf, 0, srcSamples, 0, true, numCh > 1);
+    juce::AudioBuffer<float> rawBuf;
+    if (!AudioFileLoader::readBufferSafe(*reader, rawBuf, maxAllowed, 2))
+        return false;
 
-    // メイン素材と異なるサンプルレートの場合は高精度 Lagrange リサンプリングで整合
+    // メイン素材と異なるサンプルレートの場合は境界安全な Lagrange リサンプリングで整合
     double targetSr = fileSampleRate;
     {
         const juce::ScopedLock sl(lock);
@@ -2909,16 +2928,7 @@ bool AnatomyAudioProcessor::loadCustomSampleFileFromUI(
     juce::AudioBuffer<float> finalBuf;
     if (std::abs(srcSr - targetSr) > 1.0)
     {
-        const double ratio = srcSr / targetSr;
-        const int dstSamples = std::max(1, static_cast<int>(std::round(static_cast<double>(srcSamples) / ratio)));
-        finalBuf.setSize(numCh, dstSamples, false, true, false);
-
-        for (int ch = 0; ch < numCh; ++ch)
-        {
-            juce::LagrangeInterpolator interp;
-            interp.reset();
-            interp.process(ratio, rawBuf.getReadPointer(ch), finalBuf.getWritePointer(ch), dstSamples);
-        }
+        AudioFileLoader::resampleSafe(rawBuf, srcSr, targetSr, finalBuf);
     }
     else
     {
