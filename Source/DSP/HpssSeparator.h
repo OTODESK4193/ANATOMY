@@ -78,6 +78,13 @@ public:
 
     float getProgress() const noexcept { return progress.load(std::memory_order_relaxed); }
     void resetProgress() noexcept { progress.store(0.0f, std::memory_order_relaxed); }
+    void resetProfile() noexcept
+    {
+        profileOneShot.store(0.0f, std::memory_order_relaxed);
+        profilePolyphonic.store(0.0f, std::memory_order_relaxed);
+        profilePitchSweep.store(0.0f, std::memory_order_relaxed);
+        profileValid.store(false, std::memory_order_release);
+    }
 
     SeparationProfile getLastProfile() const noexcept
     {

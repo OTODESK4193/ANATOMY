@@ -12,6 +12,62 @@
 #include <memory>
 
 /**
+ * ArrowNavButton
+ * 幅が狭いレーンヘッダーでもテキスト省略 ("..") が絶対に起きないベクター矢印ボタン (◀ / ▶)
+ */
+class ArrowNavButton final : public juce::Button
+{
+public:
+    ArrowNavButton(bool pointsRight, std::function<juce::Colour()> colourGetter)
+        : juce::Button(pointsRight ? "Next" : "Prev"),
+          isRight(pointsRight),
+          getAccent(std::move(colourGetter))
+    {
+        setTooltip(pointsRight ? "Next sample in folder" : "Previous sample in folder");
+    }
+
+    void paintButton(juce::Graphics& g, bool highlighted, bool down) override
+    {
+        const auto r = getLocalBounds().toFloat().reduced(0.5f);
+        auto bg = AnatomyColors::knobTrack;
+        if (down) bg = bg.brighter(0.25f);
+        else if (highlighted) bg = bg.brighter(0.14f);
+
+        g.setColour(bg);
+        g.fillRoundedRectangle(r, 4.0f);
+        g.setColour(AnatomyColors::panelLine);
+        g.drawRoundedRectangle(r, 4.0f, 1.0f);
+
+        const float cx = r.getCentreX();
+        const float cy = r.getCentreY();
+        const float halfW = 3.6f;
+        const float halfH = 4.2f;
+
+        juce::Path tri;
+        if (isRight)
+        {
+            tri.addTriangle(cx - halfW + 0.5f, cy - halfH,
+                            cx - halfW + 0.5f, cy + halfH,
+                            cx + halfW + 0.5f, cy);
+        }
+        else
+        {
+            tri.addTriangle(cx + halfW - 0.5f, cy - halfH,
+                            cx + halfW - 0.5f, cy + halfH,
+                            cx - halfW - 0.5f, cy);
+        }
+
+        const juce::Colour col = getAccent ? getAccent() : AnatomyColors::text;
+        g.setColour(highlighted ? col.brighter(0.2f) : col);
+        g.fillPath(tri);
+    }
+
+private:
+    bool isRight = false;
+    std::function<juce::Colour()> getAccent;
+};
+
+/**
  * RandomSampleButton
  * 左クリック: ランダムサンプル抽選
  * 右クリック (または Shift+左クリック): 直前のランダムサンプルへ戻す (Undo)

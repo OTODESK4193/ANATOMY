@@ -37,10 +37,19 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
         b.setColour(juce::TextButton::textColourOffId, c);
     };
 
+    styleHeaderButton(initButton,  AnatomyColors::rose);
     styleHeaderButton(loadButton,  AnatomyColors::text);
     styleHeaderButton(prevLoadBtn, AnatomyColors::text);
     styleHeaderButton(nextLoadBtn, AnatomyColors::text);
     styleHeaderButton(resetButton, AnatomyColors::textDim);
+
+    initButton.setTooltip("Clear all lanes and initialize plugin state");
+    initButton.onClick = [this]
+    {
+        confirmThen("Initialize All Lanes",
+                    juce::String::fromUTF8("すべてのレーンの音源を空にして初期状態に戻しますか？"),
+                    [this] { initializeAllLanes(); });
+    };
 
     loadButton.onClick = [this]
     {
@@ -71,6 +80,7 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
                     [this] { resetAllParameters(); });
     };
 
+    addAndMakeVisible(initButton);
     addAndMakeVisible(loadButton);
     addAndMakeVisible(prevLoadBtn);
     addAndMakeVisible(nextLoadBtn);
@@ -197,6 +207,7 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
     updateSoloButtonStates();
 
     // 画面を開き直した際にも既存のレンダリング結果を即時反映して波形を表示
+    lastSeenSeparationGen = audioProcessor.getSeparationGeneration();
     juce::AudioBuffer<float> initFull, initTrans, initTonal, initLayer;
     std::vector<float> initRatios;
     if (audioProcessor.offlineMixRenderer.getRenderedResults(initFull, initTrans, initTonal, initLayer, initRatios, true))
@@ -208,7 +219,7 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
             fullMixLane.setWaveBuffer(initFull);
             fullMixLane.setWaveRatioData(initRatios);
         }
-        transientLane.setWaveBuffer(initTrans);
+        transientLane.setWaveBuffer(initTrans, true);
         tonalLane.setWaveBuffer(initTonal);
         layerLane.setWaveBuffer(initLayer);
     }
@@ -259,6 +270,7 @@ void AnatomyAudioProcessorEditor::resetAllParameters()
     transientLane.resetCustomSampleState();
     tonalLane.resetCustomSampleState();
     layerLane.resetCustomSampleState();
+    transientLane.requestAutoFit();
 
     // 6. Start / End オフセットとフェードを初期化
     double sr = audioProcessor.getFileSampleRate();
@@ -272,6 +284,48 @@ void AnatomyAudioProcessorEditor::resetAllParameters()
     audioProcessor.setFadeFromUI(3, 0.0f, 0.0f, 0.0f, 0.0f);
 
     audioProcessor.offlineMixRenderer.triggerRender();
+    repaint();
+}
+
+void AnatomyAudioProcessorEditor::initializeAllLanes()
+{
+    // 1. APVTS 全パラメータと FX ラック・Solo・Before 状態を先にデフォルトへ戻す
+    for (auto* param : audioProcessor.getParameters())
+        param->setValueNotifyingHost(param->getDefaultValue());
+
+    fxRackView.resetAllSlotsToDefault();
+    audioProcessor.setSoloMode(0);
+    updateSoloButtonStates();
+    fullMixLane.resetBeforeState();
+
+    // 2. パラメータ変更で立った再解析/再レンダフラグごと全レーンのオーディオバッファを完全クリア
+    audioProcessor.clearAllSamples();
+    lastSeenSeparationGen = audioProcessor.getSeparationGeneration();
+    wasProcessing = false;
+
+    // 3. 各レーンの BROWSE 表示と波形を空状態へリセット
+    transientLane.resetCustomSampleState();
+    tonalLane.resetCustomSampleState();
+    layerLane.resetCustomSampleState();
+
+    juce::AudioBuffer<float> emptyBuf;
+    std::vector<float> emptyRatios;
+    fullMixLane.setWaveRatioData(emptyRatios);
+    fullMixLane.setWaveBuffer(emptyBuf);
+    transientLane.setWaveBuffer(emptyBuf, true);
+    tonalLane.setWaveBuffer(emptyBuf);
+    layerLane.setWaveBuffer(emptyBuf);
+
+    fullMixLane.setWaveOffsets(0.0f, 0.0f, 44100.0);
+    transientLane.setWaveOffsets(0.0f, 0.0f, 44100.0);
+    tonalLane.setWaveOffsets(0.0f, 0.0f, 44100.0);
+    layerLane.setWaveOffsets(0.0f, 0.0f, 44100.0);
+
+    transientLane.setWaveFade(0.0f, 0.0f, 0.0f, 0.0f);
+    tonalLane.setWaveFade(0.0f, 0.0f, 0.0f, 0.0f);
+    layerLane.setWaveFade(0.0f, 0.0f, 0.0f, 0.0f);
+
+    separationBar.syncFromProcessor(true);
     repaint();
 }
 
@@ -324,6 +378,10 @@ void AnatomyAudioProcessorEditor::timerCallback()
     std::vector<float> mixRatios;
     if (audioProcessor.offlineMixRenderer.getRenderedResults(tempFullMix, tempTrans, tempTonal, tempLayer, mixRatios))
     {
+        const uint64_t curGen = audioProcessor.getSeparationGeneration();
+        const bool sepUpdated = (curGen != lastSeenSeparationGen);
+        if (sepUpdated) lastSeenSeparationGen = curGen;
+
         if (fullMixLane.isBeforeActive())
             fullMixLane.setWaveBuffer(audioProcessor.getRawInputBufferForUI());
         else
@@ -332,7 +390,8 @@ void AnatomyAudioProcessorEditor::timerCallback()
             fullMixLane.setWaveRatioData(mixRatios);
         }
 
-        transientLane.setWaveBuffer(tempTrans);
+        // 分離更新時 (Time / Hybrid 切替・再分離完了時) は抽出トランジェント範囲へ自動拡大フィット
+        transientLane.setWaveBuffer(tempTrans, sepUpdated);
         tonalLane.setWaveBuffer(tempTonal);
         layerLane.setWaveBuffer(tempLayer);
     }
@@ -484,7 +543,8 @@ void AnatomyAudioProcessorEditor::paint(juce::Graphics& g)
             selectedSampleName = "(No Sample)";
 
         int sampleX = 415;
-        int maxSampleW = (getWidth() - 300) - sampleX;
+        int rightLimit = (initButton.getX() > sampleX) ? (initButton.getX() - 10) : (getWidth() - 360);
+        int maxSampleW = rightLimit - sampleX;
         if (maxSampleW > 50)
         {
             g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
@@ -523,7 +583,7 @@ void AnatomyAudioProcessorEditor::paint(juce::Graphics& g)
 void AnatomyAudioProcessorEditor::resized()
 {
     // --- 1段目: ヘッダーボタン (右側) ---
-    // [LOAD] -> [◀] -> [▶] -> [RESET] -> [THEME]
+    // [INIT] -> [LOAD] -> [◀] -> [▶] -> [RESET] -> [THEME]
     int hX = getWidth() - kMargin;
 
     hX -= 90;
@@ -544,6 +604,10 @@ void AnatomyAudioProcessorEditor::resized()
     hX -= 6;
     hX -= 64;
     loadButton.setBounds(hX, 16, 64, 24);
+
+    hX -= 8;
+    hX -= 54;
+    initButton.setBounds(hX, 16, 54, 24);
 
     // --- 1.5段目: Separation Engine Bar (全幅) ---
     int curY = kHeaderH + 2;

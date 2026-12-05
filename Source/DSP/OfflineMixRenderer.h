@@ -50,6 +50,18 @@ public:
         }
     }
 
+    void clearRenderedResults() noexcept
+    {
+        triggerFlag.store(false, std::memory_order_release);
+        hasNewRender.store(false, std::memory_order_release);
+        const juce::ScopedLock sl(renderLock);
+        renderedFullMix.setSize(0, 0);
+        renderedTransient.setSize(0, 0);
+        renderedTonal.setSize(0, 0);
+        renderedLayer.setSize(0, 0);
+        componentRatios.clear();
+    }
+
     // 💥【仕様拡張】4レーンすべての加工済み（FX適用後）バッファを一括して安全に非同期取得（新レンダ時またはforce=true時に取得）
     bool getRenderedResults(juce::AudioBuffer<float>& destFull,
         juce::AudioBuffer<float>& destTrans,

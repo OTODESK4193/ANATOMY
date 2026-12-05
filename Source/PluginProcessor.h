@@ -95,6 +95,8 @@ public:
 
     SeparationProfile getSeparationProfile() const noexcept { return separator.getLastProfile(); }
     SeparationParams buildCurrentSeparationParams() const noexcept;
+    uint64_t getSeparationGeneration() const noexcept { return separationGeneration.load(std::memory_order_acquire); }
+    void clearAllSamples();
 
     int getSoloMode() const { return currentSoloMode.load(std::memory_order_acquire); }
     void setSoloMode(int mode);
@@ -229,6 +231,8 @@ private:
     std::atomic<bool> hasDebouncedReanalysis{ false };
     std::atomic<juce::int64> pendingReanalysisTimeMs{ 0 };
     std::atomic<bool> isAnalysisFinished{ false };
+    std::atomic<bool> pendingClearVoices{ false };
+    std::atomic<uint64_t> separationGeneration{ 0 };
     SeparationMode lastSeparatedMode = SeparationMode::TimeDomain;
 
     double fileSampleRate = 44100.0;

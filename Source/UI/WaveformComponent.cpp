@@ -20,7 +20,7 @@ void WaveformComponent::setLaneProperties(AnatomyAudioProcessor& p, int laneIdx)
     laneIndex = laneIdx;
 }
 
-void WaveformComponent::setBuffer(const juce::AudioBuffer<float>& buffer)
+void WaveformComponent::setBuffer(const juce::AudioBuffer<float>& buffer, bool forceAutoFit)
 {
     const juce::ScopedLock sl(renderLock);
     int numS = buffer.getNumSamples();
@@ -30,6 +30,9 @@ void WaveformComponent::setBuffer(const juce::AudioBuffer<float>& buffer)
     {
         if (internalBuffer.getNumSamples() != 0 || internalBuffer.getNumChannels() != 0)
             internalBuffer.setSize(0, 0);
+        hasInitializedZoom = false;
+        zoomLevel = 1.0f;
+        viewOffsetMs = 0.0f;
         needsWaveformCacheUpdate = true;
         repaint();
         return;
@@ -37,7 +40,7 @@ void WaveformComponent::setBuffer(const juce::AudioBuffer<float>& buffer)
 
     bool isDifferentLength = (internalBuffer.getNumSamples() != numS || internalBuffer.getNumChannels() != numCh);
     internalBuffer.makeCopyOf(buffer);
-    if (isDifferentLength || !hasInitializedZoom)
+    if (isDifferentLength || !hasInitializedZoom || forceAutoFit)
     {
         autoFitToContent();
         hasInitializedZoom = true;
@@ -58,13 +61,22 @@ void WaveformComponent::autoFitToContent()
         return;
     }
 
-    double totalMs = (static_cast<double>(numSamples) / sampleRate) * 1000.0;
-    const float* data = internalBuffer.getReadPointer(0);
+    const double totalMs = (static_cast<double>(numSamples) / sampleRate) * 1000.0;
+    const float* dataL = internalBuffer.getReadPointer(0);
+    const float* dataR = (numChannels > 1) ? internalBuffer.getReadPointer(1) : dataL;
 
-    // 最大ピークを検出
+    // ステレオ両チャンネルから最大ピークを検出
     float maxPeak = 0.0f;
+    int maxPeakSample = 0;
     for (int i = 0; i < numSamples; ++i)
-        maxPeak = std::max(maxPeak, std::abs(data[i]));
+    {
+        const float a = std::max(std::abs(dataL[i]), std::abs(dataR[i]));
+        if (a > maxPeak)
+        {
+            maxPeak = a;
+            maxPeakSample = i;
+        }
+    }
 
     if (maxPeak < 0.001f)
     {
@@ -73,39 +85,98 @@ void WaveformComponent::autoFitToContent()
         return;
     }
 
-    // 末尾から有効信号（-42dB）を検出
-    float threshold = maxPeak * 0.008f;
+    if (laneIndex == 1) // Transient レーン: Time / Hybrid どちらのモードも抽出トランジェント部分を作業しやすい範囲へ自動拡大
+    {
+        // 約 3ms ブロック単位で有効なトランジェント塊の開始〜終了を検出 (単発ノイズに引っ張られない)
+        const int blockSmp = std::max(16, static_cast<int>(0.003 * sampleRate));
+        const float activeThr = maxPeak * 0.04f; // 約 -28 dB (視覚的に明瞭なトランジェント領域)
+
+        int firstBlockStart = -1;
+        int lastBlockEnd = -1;
+        for (int s = 0; s < numSamples; s += blockSmp)
+        {
+            const int sEnd = std::min(numSamples, s + blockSmp);
+            float blkPeak = 0.0f;
+            for (int k = s; k < sEnd; ++k)
+                blkPeak = std::max(blkPeak, std::max(std::abs(dataL[k]), std::abs(dataR[k])));
+
+            if (blkPeak >= activeThr)
+            {
+                if (firstBlockStart < 0) firstBlockStart = s;
+                lastBlockEnd = sEnd;
+            }
+        }
+
+        // サンプル精度で先頭・末尾を微調整
+        int firstSample = (firstBlockStart >= 0) ? firstBlockStart : maxPeakSample;
+        int lastSample  = (lastBlockEnd > firstSample) ? (lastBlockEnd - 1) : maxPeakSample;
+
+        if (firstBlockStart >= 0)
+        {
+            const int fLimit = std::min(numSamples, firstBlockStart + blockSmp);
+            for (int k = firstBlockStart; k < fLimit; ++k)
+            {
+                if (std::max(std::abs(dataL[k]), std::abs(dataR[k])) >= activeThr)
+                {
+                    firstSample = k;
+                    break;
+                }
+            }
+            const int lStart = std::max(0, lastBlockEnd - blockSmp);
+            for (int k = lastBlockEnd - 1; k >= lStart; --k)
+            {
+                if (std::max(std::abs(dataL[k]), std::abs(dataR[k])) >= activeThr)
+                {
+                    lastSample = k;
+                    break;
+                }
+            }
+        }
+
+        const double firstMs = (static_cast<double>(firstSample) / sampleRate) * 1000.0;
+        const double lastMs  = (static_cast<double>(lastSample) / sampleRate) * 1000.0;
+        const double spanMs  = std::max(12.0, lastMs - firstMs);
+
+        // 先頭近傍スタート (5ms未満) は左端 0ms 固定、中盤アタックは前後マージン付きでセンタリング拡大
+        const double padLeftMs  = (firstMs < 5.0) ? 0.0 : std::max(8.0, spanMs * 0.14);
+        const double padRightMs = std::max(12.0, spanMs * 0.22);
+
+        const double fitStartMs   = std::max(0.0, firstMs - padLeftMs);
+        const double fitEndMs     = std::min(totalMs, lastMs + padRightMs);
+        const double targetViewMs = std::max(25.0, fitEndMs - fitStartMs);
+
+        if (targetViewMs < totalMs * 0.96)
+        {
+            zoomLevel = juce::jlimit(zoomMin, zoomMax, static_cast<float>(totalMs / targetViewMs));
+            const double visibleMs = totalMs / static_cast<double>(zoomLevel);
+            viewOffsetMs = static_cast<float>(juce::jlimit(0.0, std::max(0.0, totalMs - visibleMs), fitStartMs));
+        }
+        else
+        {
+            zoomLevel = 1.0f;
+            viewOffsetMs = 0.0f;
+        }
+        return;
+    }
+
+    // Tonal / FullMix / Layer レーン: 末尾の長い無音をカットして有効区間を見やすくフィット
+    const float threshold = maxPeak * 0.008f;
     int lastActiveSample = numSamples - 1;
     for (int i = numSamples - 1; i >= 0; --i)
     {
-        if (std::abs(data[i]) >= threshold)
+        if (std::max(std::abs(dataL[i]), std::abs(dataR[i])) >= threshold)
         {
             lastActiveSample = i;
             break;
         }
     }
 
-    double activeMs = (static_cast<double>(lastActiveSample) / sampleRate) * 1000.0;
-    activeMs = std::max(10.0, activeMs);
-
-    if (laneIndex == 1) // Transient レーン
-    {
-        // 過渡音は通常 20ms〜80ms。有効期間が画面の 60〜75% に収まるようにズーム
-        double targetViewMs = std::max(40.0, activeMs * 1.35);
-        if (targetViewMs < totalMs)
-            zoomLevel = juce::jlimit(zoomMin, zoomMax, static_cast<float>(totalMs / targetViewMs));
-        else
-            zoomLevel = 1.0f;
-    }
-    else // Tonal & FullMix レーン
-    {
-        // 有効期間が画面の 85% に収まるようにズーム（末尾の長い無音をカット）
-        double targetViewMs = activeMs * 1.15;
-        if (targetViewMs < totalMs * 0.9)
-            zoomLevel = juce::jlimit(zoomMin, zoomMax, static_cast<float>(totalMs / targetViewMs));
-        else
-            zoomLevel = 1.0f;
-    }
+    double activeMs = std::max(10.0, (static_cast<double>(lastActiveSample) / sampleRate) * 1000.0);
+    double targetViewMs = activeMs * 1.15;
+    if (targetViewMs < totalMs * 0.9)
+        zoomLevel = juce::jlimit(zoomMin, zoomMax, static_cast<float>(totalMs / targetViewMs));
+    else
+        zoomLevel = 1.0f;
 
     viewOffsetMs = 0.0f;
 }
@@ -1202,6 +1273,25 @@ void WaveformComponent::mouseMove(const juce::MouseEvent& e)
     }
 
     setMouseCursor(juce::MouseCursor::NormalCursor);
+}
+
+void WaveformComponent::mouseDoubleClick(const juce::MouseEvent&)
+{
+    const juce::ScopedLock sl(renderLock);
+    if (internalBuffer.getNumSamples() <= 0) return;
+
+    // すでにズーム中なら全体表示(1x)へ、全体表示中なら抽出範囲へ自動フィット
+    if (zoomLevel > 1.05f)
+    {
+        zoomLevel = 1.0f;
+        viewOffsetMs = 0.0f;
+        needsWaveformCacheUpdate = true;
+    }
+    else
+    {
+        autoFitToContent();
+    }
+    repaint();
 }
 
 void WaveformComponent::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)

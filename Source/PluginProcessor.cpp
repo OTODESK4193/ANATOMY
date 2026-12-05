@@ -541,6 +541,22 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         return;
     }
 
+    // INIT ボタンによる全レーンクリア要求: RT 安全に発音中ボイスを即リセット
+    if (pendingClearVoices.exchange(false, std::memory_order_acq_rel))
+    {
+        activeVoice.reset();
+        activeIsMuting = false;
+        activeMuteGain = 1.0f;
+        for (int i = 0; i < maxReleasingVoices; ++i)
+        {
+            releasingVoices[i].reset();
+            releasingIsMuting[i] = false;
+            releasingMuteGain[i] = 1.0f;
+        }
+        for (int l = 0; l < 4; ++l)
+            exportLanes[l].state.store(ExportRecordingCore::State::Idle, std::memory_order_release);
+    }
+
     float* outL = buffer.getWritePointer(0);
     float* outR = numChannels > 1 ? buffer.getWritePointer(1) : nullptr;
 
@@ -1701,8 +1717,84 @@ void AnatomyAudioProcessor::setOffsetsFromUI(int laneIndex, float startMs, float
             }
         }
         isAnalysisFinished.store(true, std::memory_order_release);
+        separationGeneration.fetch_add(1, std::memory_order_release);
 
         offlineMixRenderer.triggerRender();
+    }
+
+    void AnatomyAudioProcessor::clearAllSamples()
+    {
+        // 1. バックグラウンド分離スレッドを安全停止
+        needsReanalysis.store(false, std::memory_order_release);
+        hasDebouncedReanalysis.store(false, std::memory_order_release);
+        isAnalysisFinished.store(false, std::memory_order_release);
+        if (isThreadRunning())
+        {
+            signalThreadShouldExit();
+            stopThread(2000);
+        }
+
+        // 2. オーディオスレッド向けのスナップショットを空にしてボイス停止要求
+        pendingClearVoices.store(true, std::memory_order_release);
+        SharedSampleData* oldData = masterSampleData.exchange(nullptr, std::memory_order_acq_rel);
+        if (oldData != nullptr)
+            garbageBin.push_back(oldData);
+
+        // 3. 全レーンのオーディオバッファ・オフセット・フェード・ファイル履歴をクリア
+        {
+            const juce::ScopedLock sl(lock);
+            rawInputBuffer.setSize(0, 0);
+            inputBufferThread.setSize(0, 0);
+            transBufferThread.setSize(0, 0);
+            tonalBufferThread.setSize(0, 0);
+            transBufferUI.setSize(0, 0);
+            tonalBufferUI.setSize(0, 0);
+            customTransBuffer.setSize(0, 0);
+            customTonalBuffer.setSize(0, 0);
+            customLayerBuffer.setSize(0, 0);
+
+            customTransientReplacer.clearSample();
+            customTonalReplacer.clearSample();
+            customLayerReplacer.clearSample();
+
+            for (int i = 0; i < 4; ++i)
+            {
+                lastLoadedFiles[i] = juce::File();
+                customSampleNames[i] = {};
+            }
+
+            fullMixStartOffsetMs.store(0.0f, std::memory_order_release);
+            fullMixEndOffsetMs.store(0.0f, std::memory_order_release);
+            transStartOffsetMs.store(0.0f, std::memory_order_release);
+            transEndOffsetMs.store(0.0f, std::memory_order_release);
+            tonalStartOffsetMs.store(0.0f, std::memory_order_release);
+            tonalEndOffsetMs.store(0.0f, std::memory_order_release);
+            layerStartOffsetMs.store(0.0f, std::memory_order_release);
+            layerEndOffsetMs.store(0.0f, std::memory_order_release);
+
+            customTransientReplacer.setStartOffsetMs(0.0f);
+            customTransientReplacer.setEndOffsetMs(0.0f);
+            customTransientReplacer.setFade(0.0f, 0.0f, 0.0f, 0.0f);
+
+            customTonalReplacer.setStartOffsetMs(0.0f);
+            customTonalReplacer.setEndOffsetMs(0.0f);
+            customTonalReplacer.setFadeInMs(0.0f);
+            customTonalReplacer.setFadeOutMs(0.0f);
+            customTonalReplacer.setFadeInTension(0.0f);
+            customTonalReplacer.setFadeOutTension(0.0f);
+
+            customLayerReplacer.setStartOffsetMs(0.0f);
+            customLayerReplacer.setEndOffsetMs(0.0f);
+            customLayerReplacer.setFadeInMs(0.0f);
+            customLayerReplacer.setFadeOutMs(0.0f);
+            customLayerReplacer.setFadeInTension(0.0f);
+            customLayerReplacer.setFadeOutTension(0.0f);
+        }
+
+        separator.resetProgress();
+        separator.resetProfile();
+        offlineMixRenderer.clearRenderedResults();
+        separationGeneration.fetch_add(1, std::memory_order_release);
     }
 
     void AnatomyAudioProcessor::setSoloMode(int mode)

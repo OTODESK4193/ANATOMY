@@ -40,6 +40,7 @@ private:
     void timerCallback() override;
     void updateSoloButtonStates();
     void resetAllParameters();
+    void initializeAllLanes();
     void confirmThen(const juce::String& title, const juce::String& message, std::function<void()> action);
     void loadAudioFile(const juce::File& file);
     void navigateFullMixSample(bool isNext);
@@ -49,6 +50,7 @@ private:
     ArcDialLookAndFeel arcLookAndFeel;
 
     // --- 1段目: ヘッダー ---
+    juce::TextButton initButton       { "INIT" };
     juce::TextButton loadButton       { "LOAD" };
     juce::TextButton prevLoadBtn      { juce::CharPointer_UTF8("\xe2\x97\x80") };
     juce::TextButton nextLoadBtn      { juce::CharPointer_UTF8("\xe2\x96\xb6") };
@@ -59,6 +61,7 @@ private:
     juce::String hudFile, hudLength, hudSr, hudStatus;
     int lastThemeIndex = 0;
     bool wasProcessing = false;
+    uint64_t lastSeenSeparationGen = 0;
 
     // --- 1.5段目: Separation Engine Bar ---
     SeparationBar separationBar;

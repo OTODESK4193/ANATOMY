@@ -22,7 +22,7 @@ public:
     void paint(juce::Graphics& g) override;
     void resized() override;
 
-    void setBuffer(const juce::AudioBuffer<float>& buffer);
+    void setBuffer(const juce::AudioBuffer<float>& buffer, bool forceAutoFit = false);
     void setOffsets(float startMs, float endMs, double sampleRate) noexcept;
     void setFade(float inMs, float outMs, float inTension, float outTension) noexcept;
     void setRatioData(const std::vector<float>& ratios) noexcept;
@@ -31,6 +31,7 @@ public:
     void setSelected(bool selected) noexcept { isSelected = selected; repaint(); }
 
     void mouseDown(const juce::MouseEvent& e) override;
+    void mouseDoubleClick(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;
     void mouseUp(const juce::MouseEvent& e) override;
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;

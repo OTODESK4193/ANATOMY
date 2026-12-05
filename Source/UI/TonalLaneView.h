@@ -40,8 +40,6 @@ public:
         styleBtn(browseBtn, AnatomyColors::accentTonal);
         styleBtn(dirBtn,    AnatomyColors::accentTonal);
         styleBtn(rndBtn,    AnatomyColors::accentTonal);
-        styleBtn(prevBtn,   AnatomyColors::accentTonal);
-        styleBtn(nextBtn,   AnatomyColors::accentTonal);
         styleBtn(resetBtn,  AnatomyColors::textDim);
 
         auto sName = processor.getCustomSampleName(2);
@@ -177,7 +175,7 @@ public:
 
     void resized() override
     {
-        // ヘッダーボタン: 右上 (BROWSE 54, DIR 44, RND 36, ◀ 20, ▶ 20, RESET 42, EXPORT 46, SOLO 52, SNAP 52)
+        // ヘッダーボタン: 右上 (BROWSE 54, DIR 44, RND 36, ◀ 24, ▶ 24, RESET 42, EXPORT 46, SOLO 52, SNAP 52)
         int gap = 3;
         int bx = getWidth() - 8;
 
@@ -185,8 +183,8 @@ public:
         bx -= (gap + 52); soloToggle.setBounds(bx, 5, 52, 21);
         bx -= (gap + 46); exportBtn.setBounds(bx, 5, 46, 21);
         bx -= (gap + 42); resetBtn.setBounds(bx, 5, 42, 21);
-        bx -= (gap + 20); nextBtn.setBounds(bx, 5, 20, 21);
-        bx -= (gap + 20); prevBtn.setBounds(bx, 5, 20, 21);
+        bx -= (gap + 24); nextBtn.setBounds(bx, 5, 24, 21);
+        bx -= (gap + 24); prevBtn.setBounds(bx, 5, 24, 21);
         bx -= (gap + 36); rndBtn.setBounds(bx, 5, 36, 21);
         bx -= (gap + 44); dirBtn.setBounds(bx, 5, 44, 21);
         bx -= (gap + 54); browseBtn.setBounds(bx, 5, 54, 21);
@@ -331,8 +329,8 @@ private:
     juce::TextButton browseBtn;
     juce::TextButton dirBtn;
     RandomSampleButton rndBtn{ "RND" };
-    juce::TextButton prevBtn { juce::CharPointer_UTF8("\xe2\x97\x80") };
-    juce::TextButton nextBtn { juce::CharPointer_UTF8("\xe2\x96\xb6") };
+    ArrowNavButton prevBtn { false, [] { return AnatomyColors::accentTonal; } };
+    ArrowNavButton nextBtn { true,  [] { return AnatomyColors::accentTonal; } };
     juce::TextButton resetBtn;
     DragExportButton exportBtn{ "EXPORT", AnatomyColors::accentTonal };
     GlowToggle soloToggle{ "SOLO", AnatomyColors::accentTonal };

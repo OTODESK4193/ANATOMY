@@ -70,6 +70,13 @@ public:
 
     bool isBeforeActive() const noexcept { return beforeToggle.getToggleState(); }
 
+    void resetBeforeState()
+    {
+        beforeToggle.setToggleState(false, juce::dontSendNotification);
+        processor.beforeAfterBypasser.setBeforeStatus(false);
+        repaint();
+    }
+
     void paint(juce::Graphics& g) override
     {
         auto bounds = getLocalBounds().toFloat();
