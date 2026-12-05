@@ -4,12 +4,14 @@
 // ==========================================
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "BuildVersion.h"
 #include <cmath>
 #include <algorithm>
 
 namespace
 {
-    constexpr int kHeaderH  = 60;
+    constexpr int kHeaderH  = 58;
+    constexpr int kSepBarH  = 70;
     constexpr int kFullMixH = 136;
     constexpr int kLanesH   = 236;
     constexpr int kFxH      = 268;
@@ -19,6 +21,7 @@ namespace
 AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& p)
     : AudioProcessorEditor(&p),
       audioProcessor(p),
+      separationBar(p),
       fullMixLane(p),
       transientLane(p),
       tonalLane(p),
@@ -81,10 +84,14 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
         int idx = themeCombo.getSelectedId() - 1;
         AnatomyColors::setTheme(idx);
         lastThemeIndex = idx;
+        separationBar.updateThemeColors();
         repaint();
         for (auto* child : getChildren()) child->repaint();
     };
     addAndMakeVisible(themeCombo);
+
+    // --- 1.5段目: Separation Engine Bar ---
+    addAndMakeVisible(separationBar);
 
     // --- 2段目: FullMix & Layer (50% スプリット) ---
     fullMixLane.setSelected(true); // 初期選択
@@ -209,13 +216,17 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
     // 最新レンダリングをバックグラウンドにリクエスト
     audioProcessor.offlineMixRenderer.triggerRender();
 
-    setSize(1080, 720);
+    tooltipWindow = std::make_unique<juce::TooltipWindow>(this, 450);
+
+    setSize(1080, 800);
     startTimer(30); // 30Hzで波形とHUDをリフレッシュ
 }
 
 AnatomyAudioProcessorEditor::~AnatomyAudioProcessorEditor()
 {
     stopTimer();
+    tooltipWindow.reset();
+    removeAllChildren();
     setLookAndFeel(nullptr);
 }
 
@@ -247,6 +258,7 @@ void AnatomyAudioProcessorEditor::resetAllParameters()
     // 5. UIのBROWSEボタン表示をリセット
     transientLane.resetCustomSampleState();
     tonalLane.resetCustomSampleState();
+    layerLane.resetCustomSampleState();
 
     // 6. Start / End オフセットとフェードを初期化
     double sr = audioProcessor.getFileSampleRate();
@@ -305,6 +317,7 @@ void AnatomyAudioProcessorEditor::timerCallback()
 {
     audioProcessor.handleAsyncReanalysis();
     audioProcessor.flushPendingExports();
+    separationBar.syncFromProcessor();
 
     // 波形バッファの取得と更新（新規レンダ完了時のみバッファと波形を再生成）
     juce::AudioBuffer<float> tempTrans, tempTonal, tempFullMix, tempLayer;
@@ -398,7 +411,7 @@ void AnatomyAudioProcessorEditor::paint(juce::Graphics& g)
 
     g.setColour(AnatomyColors::textDim);
     g.setFont(juce::Font(juce::FontOptions(10.5f)));
-    g.drawText("OTODESK  |  Anatomy 1.2.0 B009  HPSS Audio Splice & Synthesis", 22, 34, 380, 14, juce::Justification::centredLeft);
+    g.drawText("OTODESK  |  Anatomy V" ANATOMY_VERSION_STRING "  4D Hybrid & Time Audio Splice", 22, 34, 380, 14, juce::Justification::centredLeft);
 
     // HUD (ロゴ右側・2行)
     g.setFont(juce::Font(juce::FontOptions(10.5f)));
@@ -532,15 +545,19 @@ void AnatomyAudioProcessorEditor::resized()
     hX -= 64;
     loadButton.setBounds(hX, 16, 64, 24);
 
-    // --- 2段目: FullMixPreview & LayerView (50% スプリット) ---
-    int curY = kHeaderH + 4;
+    // --- 1.5段目: Separation Engine Bar (全幅) ---
+    int curY = kHeaderH + 2;
     int fullW = getWidth() - kMargin * 2;
+    separationBar.setBounds(kMargin, curY, fullW, kSepBarH);
+    curY += kSepBarH + 6;
+
+    // --- 2段目: FullMixPreview & LayerView (50% スプリット) ---
     int halfW = (fullW - 10) / 2;
 
     fullMixLane.setBounds(kMargin, curY, halfW, kFullMixH + 4);
     layerLane.setBounds(kMargin + halfW + 10, curY, halfW, kFullMixH + 4);
 
-    curY += kFullMixH + 6;
+    curY += kFullMixH + 10;
 
     // --- 3段目: TransientView & TonalView (50% スプリット) ---
     int laneGap = 10;
@@ -549,7 +566,7 @@ void AnatomyAudioProcessorEditor::resized()
     transientLane.setBounds(kMargin, curY, laneW, kLanesH);
     tonalLane.setBounds(kMargin + laneW + laneGap, curY, laneW, kLanesH);
 
-    curY += kLanesH + 8;
+    curY += kLanesH + 6;
 
     // --- 4段目: Card FX Rack ---
     fxRackView.setBounds(kMargin, curY, fullW, kFxH);

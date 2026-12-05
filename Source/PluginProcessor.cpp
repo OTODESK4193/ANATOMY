@@ -54,6 +54,11 @@ AnatomyAudioProcessor::AnatomyAudioProcessor()
 
     apvts.addParameterListener("clickLength", this);
     apvts.addParameterListener("clickCurve", this);
+    apvts.addParameterListener("sepMode", this);
+    apvts.addParameterListener("hybridSplit", this);
+    apvts.addParameterListener("hybridFocus", this);
+    apvts.addParameterListener("hybridNoise", this);
+    apvts.addParameterListener("hybridTight", this);
 
     juce::StringArray ottParams{ "transOttDepth", "transOttTime", "transOttLowMidXOver", "transOttMidHighXOver", "transOttXoverLink",
                                  "transOtt2On", "transOtt2Depth", "transOtt2Time", "transOtt2LowMidXOver", "transOtt2MidHighXOver",
@@ -94,6 +99,11 @@ AnatomyAudioProcessor::~AnatomyAudioProcessor()
     // 2. パラメータリスナーの解除
     apvts.removeParameterListener("clickLength", this);
     apvts.removeParameterListener("clickCurve", this);
+    apvts.removeParameterListener("sepMode", this);
+    apvts.removeParameterListener("hybridSplit", this);
+    apvts.removeParameterListener("hybridFocus", this);
+    apvts.removeParameterListener("hybridNoise", this);
+    apvts.removeParameterListener("hybridTight", this);
 
     juce::StringArray ottParams{ "transOttDepth", "transOttTime", "transOttLowMidXOver", "transOttMidHighXOver", "transOttXoverLink",
                                  "transOtt2On", "transOtt2Depth", "transOtt2Time", "transOtt2LowMidXOver", "transOtt2MidHighXOver",
@@ -130,6 +140,19 @@ juce::AudioProcessorValueTreeState::ParameterLayout AnatomyAudioProcessor::creat
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ "clickLength", 1 }, "Click Hold (ms)", 0.0f, 50.0f, 10.0f));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ "clickCurve", 1 }, "Sustain Fade-In (ms)", 1.0f, 100.0f, 5.0f));
+
+    // V1.3.0: 分離エンジンモード & 4軸ハイブリッドパラメータ
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{ "sepMode", 1 }, "Separation Mode",
+        juce::StringArray{ "Time", "Hybrid" }, 0));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "hybridSplit", 1 }, "Hybrid Split (%)", -100.0f, 100.0f, 0.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "hybridFocus", 1 }, "Hybrid Focus (%)", 0.0f, 100.0f, 55.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "hybridNoise", 1 }, "Hybrid Noise Bias (%)", -100.0f, 100.0f, 0.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "hybridTight", 1 }, "Hybrid Tightness (%)", 0.0f, 100.0f, 50.0f));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ "transPitch", 1 }, "Transient Pitch (st)", -12.0f, 12.0f, 0.0f));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ "tonalPitch", 1 }, "Sustain Pitch (st)", -12.0f, 12.0f, 0.0f));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ "layerPitch", 1 }, "Layer Pitch (st)", -12.0f, 12.0f, 0.0f));
@@ -366,6 +389,25 @@ void AnatomyAudioProcessor::initParamCache()
         c.tsSustain = apvts.getRawParameterValue(pre + "TsSustain");
         c.tsMix     = apvts.getRawParameterValue(pre + "TsMix");
     }
+
+    cachedSepMode     = apvts.getRawParameterValue("sepMode");
+    cachedHybridSplit = apvts.getRawParameterValue("hybridSplit");
+    cachedHybridFocus = apvts.getRawParameterValue("hybridFocus");
+    cachedHybridNoise = apvts.getRawParameterValue("hybridNoise");
+    cachedHybridTight = apvts.getRawParameterValue("hybridTight");
+}
+
+SeparationParams AnatomyAudioProcessor::buildCurrentSeparationParams() const noexcept
+{
+    SeparationParams p;
+    p.mode          = getSeparationMode();
+    if (auto* v = apvts.getRawParameterValue("clickLength")) p.clickHoldMs   = v->load(std::memory_order_relaxed);
+    if (auto* v = apvts.getRawParameterValue("clickCurve"))  p.sustainFadeMs = v->load(std::memory_order_relaxed);
+    if (cachedHybridSplit != nullptr) p.splitBalance   = cachedHybridSplit->load(std::memory_order_relaxed) * 0.01f;
+    if (cachedHybridFocus != nullptr) p.focusSharpness = cachedHybridFocus->load(std::memory_order_relaxed) * 0.01f;
+    if (cachedHybridNoise != nullptr) p.noiseBias      = cachedHybridNoise->load(std::memory_order_relaxed) * 0.01f;
+    if (cachedHybridTight != nullptr) p.tightness      = cachedHybridTight->load(std::memory_order_relaxed) * 0.01f;
+    return p;
 }
 
 void AnatomyAudioProcessor::synchronizePoolParameters() noexcept
@@ -490,6 +532,14 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     juce::ScopedNoDenormals noDenormals;
     const int numSamples = buffer.getNumSamples();
     const int numChannels = buffer.getNumChannels();
+
+    // Ableton Live 対策: prepareToPlay より先に新サンプルレートで呼ばれた場合のフェイルセーフ
+    const double hostSr = getSampleRate();
+    if (hostSr > 0.0 && std::abs(hostSr - currentSampleRate) > 1.0)
+    {
+        buffer.clear();
+        return;
+    }
 
     float* outL = buffer.getWritePointer(0);
     float* outR = numChannels > 1 ? buffer.getWritePointer(1) : nullptr;
@@ -681,7 +731,9 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
 
             if (!isBeforeMode)
             {
-                bool transTimeUp = (activeVoice.clickReadIndex >= transHoldSamples);
+                const auto* sd = activeVoice.sampleData;
+                const bool useTimeGate = (sd == nullptr) || (sd->getSeparationMode() == SeparationMode::TimeDomain);
+                bool transTimeUp = useTimeGate && (activeVoice.clickReadIndex >= transHoldSamples);
                 double exactClick = ((transStartOffsetMs / 1000.0f) * fileSampleRate) + activeVoice.clickReadIndex;
                 if (transTimeUp || exactClick >= transEndSamples)
                 {
@@ -691,35 +743,40 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
                 double exactSustainIdx = ((tonalStartOffsetMs / 1000.0f) * fileSampleRate) + activeVoice.sustainReadIndex;
                 bool tonalDone = (exactSustainIdx >= tonalEndSamples);
                 
+                const int layerBufLen = (sd != nullptr) ? sd->getLayerBuffer().getNumSamples() : 0;
                 double exactLayerIdx = ((layerStartOffsetMs / 1000.0f) * fileSampleRate) + activeVoice.layerReadIndex;
-                float layerEndSamples = (layerEndOffsetMs > 0.0f) ? ((layerEndOffsetMs / 1000.0f) * static_cast<float>(fileSampleRate)) : static_cast<float>(customLayerBuffer.getNumSamples());
-                bool layerDone = (customLayerBuffer.getNumSamples() == 0) || (exactLayerIdx >= layerEndSamples);
+                float layerEndSamples = (layerEndOffsetMs > 0.0f) ? ((layerEndOffsetMs / 1000.0f) * static_cast<float>(fileSampleRate)) : static_cast<float>(layerBufLen);
+                bool layerDone = (layerBufLen == 0) || (exactLayerIdx >= layerEndSamples);
+                bool transDone = useTimeGate ? true : (exactClick >= transEndSamples);
 
-                if ((tonalDone && layerDone) || activeVoice.releaseGain <= 0.001f || activeMuteGain <= 0.001f)
+                if ((tonalDone && layerDone && transDone) || activeVoice.releaseGain <= 0.001f || activeMuteGain <= 0.001f)
                 {
                     activeVoice.reset(); activeIsMuting = false; activeMuteGain = 1.0f;
                 }
             }
             else
             {
-                // Before モード: ソロ状態に応じて終了判定を切り替え
+                const auto* sd = activeVoice.sampleData;
                 int soloMode = currentSoloMode.load(std::memory_order_acquire);
                 if (soloMode == 0)
                 {
-                    // ソロなし: rawInputBuffer (完全原音) の長さで終了
-                    if (activeVoice.clickReadIndex >= rawInputBuffer.getNumSamples())
+                    const int rawLen = (sd != nullptr) ? sd->getRawInputBuffer().getNumSamples() : 0;
+                    if (activeVoice.clickReadIndex >= rawLen)
                     {
                         activeVoice.reset(); activeIsMuting = false; activeMuteGain = 1.0f;
                     }
                 }
                 else
                 {
-                    // ソロあり: 分離バッファまたはLayerの長さで終了
                     double clickPos = ((transStartOffsetMs / 1000.0f) * fileSampleRate) + activeVoice.clickReadIndex;
                     double sustainPos = ((tonalStartOffsetMs / 1000.0f) * fileSampleRate) + activeVoice.sustainReadIndex;
                     double layerPos = ((layerStartOffsetMs / 1000.0f) * fileSampleRate) + activeVoice.layerReadIndex;
                     double checkIdx = (soloMode == 1) ? clickPos : ((soloMode == 2) ? sustainPos : layerPos);
-                    int bufLen = (soloMode == 1) ? transBufferThread.getNumSamples() : ((soloMode == 2) ? tonalBufferThread.getNumSamples() : customLayerBuffer.getNumSamples());
+                    int bufLen = 0;
+                    if (sd != nullptr)
+                        bufLen = (soloMode == 1) ? sd->getOrigTransBuffer().getNumSamples()
+                               : ((soloMode == 2) ? sd->getOrigTonalBuffer().getNumSamples()
+                                                  : sd->getLayerBuffer().getNumSamples());
                     if (checkIdx >= bufLen || activeVoice.releaseGain <= 0.001f || activeMuteGain <= 0.001f)
                     {
                         activeVoice.reset(); activeIsMuting = false; activeMuteGain = 1.0f;
@@ -745,7 +802,9 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
 
                 if (!isBeforeMode)
                 {
-                    bool transTimeUp = (releasingVoices[i].clickReadIndex >= transHoldSamples);
+                    const auto* sd = releasingVoices[i].sampleData;
+                    const bool useTimeGate = (sd == nullptr) || (sd->getSeparationMode() == SeparationMode::TimeDomain);
+                    bool transTimeUp = useTimeGate && (releasingVoices[i].clickReadIndex >= transHoldSamples);
                     double exactClick = ((transStartOffsetMs / 1000.0f) * fileSampleRate) + releasingVoices[i].clickReadIndex;
                     if (transTimeUp || exactClick >= transEndSamples)
                     {
@@ -755,21 +814,25 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
                     double exactSustainIdx = ((tonalStartOffsetMs / 1000.0f) * fileSampleRate) + releasingVoices[i].sustainReadIndex;
                     bool tonalDone = (exactSustainIdx >= tonalEndSamples);
 
+                    const int layerBufLen = (sd != nullptr) ? sd->getLayerBuffer().getNumSamples() : 0;
                     double exactLayerIdx = ((layerStartOffsetMs / 1000.0f) * fileSampleRate) + releasingVoices[i].layerReadIndex;
-                    float layerEndSamples = (layerEndOffsetMs > 0.0f) ? ((layerEndOffsetMs / 1000.0f) * static_cast<float>(fileSampleRate)) : static_cast<float>(customLayerBuffer.getNumSamples());
-                    bool layerDone = (customLayerBuffer.getNumSamples() == 0) || (exactLayerIdx >= layerEndSamples);
+                    float layerEndSamples = (layerEndOffsetMs > 0.0f) ? ((layerEndOffsetMs / 1000.0f) * static_cast<float>(fileSampleRate)) : static_cast<float>(layerBufLen);
+                    bool layerDone = (layerBufLen == 0) || (exactLayerIdx >= layerEndSamples);
+                    bool transDone = useTimeGate ? true : (exactClick >= transEndSamples);
 
-                    if ((tonalDone && layerDone) || releasingVoices[i].releaseGain <= 0.001f || releasingMuteGain[i] <= 0.001f)
+                    if ((tonalDone && layerDone && transDone) || releasingVoices[i].releaseGain <= 0.001f || releasingMuteGain[i] <= 0.001f)
                     {
                         releasingVoices[i].reset(); releasingIsMuting[i] = false; releasingMuteGain[i] = 1.0f;
                     }
                 }
                 else
                 {
+                    const auto* sd = releasingVoices[i].sampleData;
                     int soloMode = currentSoloMode.load(std::memory_order_acquire);
                     if (soloMode == 0)
                     {
-                        if (releasingVoices[i].clickReadIndex >= rawInputBuffer.getNumSamples())
+                        const int rawLen = (sd != nullptr) ? sd->getRawInputBuffer().getNumSamples() : 0;
+                        if (releasingVoices[i].clickReadIndex >= rawLen)
                         {
                             releasingVoices[i].reset(); releasingIsMuting[i] = false; releasingMuteGain[i] = 1.0f;
                         }
@@ -778,8 +841,13 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
                     {
                         double clickPos = ((transStartOffsetMs / 1000.0f) * fileSampleRate) + releasingVoices[i].clickReadIndex;
                         double sustainPos = ((tonalStartOffsetMs / 1000.0f) * fileSampleRate) + releasingVoices[i].sustainReadIndex;
-                        double checkIdx = (soloMode == 1) ? clickPos : sustainPos;
-                        int bufLen = (soloMode == 1) ? transBufferThread.getNumSamples() : tonalBufferThread.getNumSamples();
+                        double layerPos = ((layerStartOffsetMs / 1000.0f) * fileSampleRate) + releasingVoices[i].layerReadIndex;
+                        double checkIdx = (soloMode == 1) ? clickPos : ((soloMode == 2) ? sustainPos : layerPos);
+                        int bufLen = 0;
+                        if (sd != nullptr)
+                            bufLen = (soloMode == 1) ? sd->getOrigTransBuffer().getNumSamples()
+                                   : ((soloMode == 2) ? sd->getOrigTonalBuffer().getNumSamples()
+                                                      : sd->getLayerBuffer().getNumSamples());
                         if (checkIdx >= bufLen || releasingVoices[i].releaseGain <= 0.001f || releasingMuteGain[i] <= 0.001f)
                         {
                             releasingVoices[i].reset(); releasingIsMuting[i] = false; releasingMuteGain[i] = 1.0f;
@@ -879,8 +947,9 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
             bool shouldStop = false;
             if (l == 1)
             {
-                float transHoldSamples = (clickHold / 1000.0f) * static_cast<float>(fileSampleRate);
-                if (activeVoice.clickReadIndex >= transHoldSamples && isSilent) shouldStop = true;
+                const bool useTimeGate = (getSeparationMode() == SeparationMode::TimeDomain);
+                float transHoldSamples = ((clickHold + clickCurve) / 1000.0f) * static_cast<float>(fileSampleRate);
+                if (useTimeGate && activeVoice.clickReadIndex >= transHoldSamples && isSilent) shouldStop = true;
                 if (!activeVoice.isActive && isSilent) shouldStop = true;
             }
             else
@@ -908,25 +977,32 @@ void AnatomyAudioProcessor::generateVoiceSample(VoiceState& voice,
     outTransL = 0.0f; outTransR = 0.0f; outTonalL = 0.0f; outTonalR = 0.0f; outLayerL = 0.0f; outLayerR = 0.0f;
     if (voice.sampleData == nullptr) return;
 
+    const auto* sd = voice.sampleData;
     const int effectiveSolo = (soloOverride >= 0) ? soloOverride : currentSoloMode.load(std::memory_order_acquire);
 
-    bool isBefore = beforeAfterBypasser.julesIsBeforeBypassed();
-    bool hasCustomTrans = (customTransBuffer.getNumSamples() > 0);
-    bool hasCustomTonal = (customTonalBuffer.getNumSamples() > 0);
+    const bool isBefore = beforeAfterBypasser.julesIsBeforeBypassed();
+    const bool hasCustomTrans = sd->isCustomTrans();
+    const bool hasCustomTonal = sd->isCustomTonal();
+    const bool isTimeMode     = (sd->getSeparationMode() == SeparationMode::TimeDomain);
+    const double baseSr       = sd->getSampleRate();
 
-    float transStartSamples = (transStartOffsetMs / 1000.0f) * static_cast<float>(fileSampleRate);
-    float transEndSamples = (transEndOffsetMs / 1000.0f) * static_cast<float>(fileSampleRate);
-    // cos²フェード区間を含めたトランジェント完全持続時間
-    float transHoldSamples = ((clickHold + clickCurve) / 1000.0f) * static_cast<float>(fileSampleRate);
+    const auto& rawBuf       = sd->getRawInputBuffer();
+    const auto& origTransBuf = sd->getOrigTransBuffer();
+    const auto& origTonalBuf = sd->getOrigTonalBuffer();
+    const auto& clickBuf     = sd->getClickBuffer();
+    const auto& sustainBuf   = sd->getSustainBuffer();
+    const auto& layerBuf     = sd->getLayerBuffer();
 
-    float tonalStartSamples = (tonalStartOffsetMs / 1000.0f) * static_cast<float>(fileSampleRate);
-    float tonalEndSamples = (tonalEndOffsetMs / 1000.0f) * static_cast<float>(fileSampleRate);
+    float transStartSamples = (transStartOffsetMs / 1000.0f) * static_cast<float>(baseSr);
+    float transEndSamples   = (transEndOffsetMs / 1000.0f) * static_cast<float>(baseSr);
+    // cos²フェード区間を含めたトランジェント持続時間 (TimeDomainモード時のみ有効)
+    float transHoldSamples  = ((clickHold + clickCurve) / 1000.0f) * static_cast<float>(baseSr);
+
+    float tonalStartSamples = (tonalStartOffsetMs / 1000.0f) * static_cast<float>(baseSr);
+    float tonalEndSamples   = (tonalEndOffsetMs / 1000.0f) * static_cast<float>(baseSr);
 
     double exactClickIdx = transStartSamples + voice.clickReadIndex;
     double exactSustainIdx = tonalStartSamples + voice.sustainReadIndex;
-
-    int cIdx = static_cast<int>(exactClickIdx);
-    int sIdx = static_cast<int>(exactSustainIdx);
 
     // 4点 Hermite 3次補間読み取りラムダ（エイリアシング完全排除・超高忠実度）
     auto readInterpolated = [](const juce::AudioBuffer<float>& buf, int ch, double idx) noexcept -> float
@@ -959,11 +1035,11 @@ void AnatomyAudioProcessor::generateVoiceSample(VoiceState& voice,
         if (soloMode == 0)
         {
             double rawIdx = voice.clickReadIndex;
-            if (rawInputBuffer.getNumSamples() > 0 && rawIdx >= 0.0 && rawIdx < static_cast<double>(rawInputBuffer.getNumSamples() - 1))
+            if (rawBuf.getNumSamples() > 0 && rawIdx >= 0.0 && rawIdx < static_cast<double>(rawBuf.getNumSamples() - 1))
             {
-                float rawL = readInterpolated(rawInputBuffer, 0, rawIdx);
-                float rawR = rawInputBuffer.getNumChannels() > 1
-                    ? readInterpolated(rawInputBuffer, 1, rawIdx) : rawL;
+                float rawL = readInterpolated(rawBuf, 0, rawIdx);
+                float rawR = rawBuf.getNumChannels() > 1
+                    ? readInterpolated(rawBuf, 1, rawIdx) : rawL;
                 outTransL = rawL * 0.5f * voiceGain; outTransR = rawR * 0.5f * voiceGain;
                 outTonalL = rawL * 0.5f * voiceGain; outTonalR = rawR * 0.5f * voiceGain;
             }
@@ -971,33 +1047,33 @@ void AnatomyAudioProcessor::generateVoiceSample(VoiceState& voice,
         else
         {
             // Solo+Before = オリジナル分離波形再生 (Customは無視)
-            if (soloMode == 1 && transBufferThread.getNumSamples() > 0 && exactClickIdx >= 0.0 && exactClickIdx < static_cast<double>(transBufferThread.getNumSamples() - 1))
+            if (soloMode == 1 && origTransBuf.getNumSamples() > 0 && exactClickIdx >= 0.0 && exactClickIdx < static_cast<double>(origTransBuf.getNumSamples() - 1))
             {
-                float l = readInterpolated(transBufferThread, 0, exactClickIdx);
-                float r = transBufferThread.getNumChannels() > 1 ? readInterpolated(transBufferThread, 1, exactClickIdx) : l;
+                float l = readInterpolated(origTransBuf, 0, exactClickIdx);
+                float r = origTransBuf.getNumChannels() > 1 ? readInterpolated(origTransBuf, 1, exactClickIdx) : l;
                 outTransL = l * voiceGain;
                 outTransR = r * voiceGain;
             }
-            if (soloMode == 2 && tonalBufferThread.getNumSamples() > 0 && exactSustainIdx >= 0.0 && exactSustainIdx < static_cast<double>(tonalBufferThread.getNumSamples() - 1))
+            if (soloMode == 2 && origTonalBuf.getNumSamples() > 0 && exactSustainIdx >= 0.0 && exactSustainIdx < static_cast<double>(origTonalBuf.getNumSamples() - 1))
             {
-                outTonalL = readInterpolated(tonalBufferThread, 0, exactSustainIdx);
-                outTonalR = tonalBufferThread.getNumChannels() > 1
-                    ? readInterpolated(tonalBufferThread, 1, exactSustainIdx) : outTonalL;
+                outTonalL = readInterpolated(origTonalBuf, 0, exactSustainIdx) * voiceGain;
+                outTonalR = (origTonalBuf.getNumChannels() > 1
+                    ? readInterpolated(origTonalBuf, 1, exactSustainIdx) : outTonalL) * voiceGain;
             }
         }
 
         // Before モードでも Layer 音声を加算（Soloで除外されていない場合）
-        bool hasCustomLayer = (customLayerBuffer.getNumSamples() > 0);
+        bool hasCustomLayer = sd->isCustomLayer() && (layerBuf.getNumSamples() > 0);
         if (hasCustomLayer && soloMode != 1 && soloMode != 2)
         {
-            float layerStartSamples = (layerStartOffsetMs / 1000.0f) * static_cast<float>(fileSampleRate);
+            float layerStartSamples = (layerStartOffsetMs / 1000.0f) * static_cast<float>(baseSr);
             float layerPitchVal = apvts.getRawParameterValue("layerPitch")->load();
             float layerScale = std::pow(2.0f, layerPitchVal / 12.0f);
             double exactLayerIdx = layerStartSamples + voice.layerReadIndex;
-            if (exactLayerIdx >= 0.0 && exactLayerIdx < static_cast<double>(customLayerBuffer.getNumSamples() - 1))
+            if (exactLayerIdx >= 0.0 && exactLayerIdx < static_cast<double>(layerBuf.getNumSamples() - 1))
             {
-                float l = readInterpolated(customLayerBuffer, 0, exactLayerIdx);
-                float r = customLayerBuffer.getNumChannels() > 1 ? readInterpolated(customLayerBuffer, 1, exactLayerIdx) : l;
+                float l = readInterpolated(layerBuf, 0, exactLayerIdx);
+                float r = layerBuf.getNumChannels() > 1 ? readInterpolated(layerBuf, 1, exactLayerIdx) : l;
                 outLayerL = l * voiceGain;
                 outLayerR = r * voiceGain;
             }
@@ -1031,9 +1107,9 @@ void AnatomyAudioProcessor::generateVoiceSample(VoiceState& voice,
     float lInSmp = (lInMs / 1000.0f) * static_cast<float>(fileSampleRate);
     float lOutSmp = (lOutMs / 1000.0f) * static_cast<float>(fileSampleRate);
 
-    bool hasCustomLayer = (customLayerBuffer.getNumSamples() > 0);
-    float layerStartSamples = (layerStartOffsetMs / 1000.0f) * static_cast<float>(fileSampleRate);
-    float layerEndSamples = (layerEndOffsetMs > 0.0f) ? ((layerEndOffsetMs / 1000.0f) * static_cast<float>(fileSampleRate)) : (hasCustomLayer ? static_cast<float>(customLayerBuffer.getNumSamples()) : 0.0f);
+    bool hasCustomLayer = sd->isCustomLayer() && (layerBuf.getNumSamples() > 0);
+    float layerStartSamples = (layerStartOffsetMs / 1000.0f) * static_cast<float>(baseSr);
+    float layerEndSamples = (layerEndOffsetMs > 0.0f) ? ((layerEndOffsetMs / 1000.0f) * static_cast<float>(baseSr)) : (hasCustomLayer ? static_cast<float>(layerBuf.getNumSamples()) : 0.0f);
     double exactLayerIdx = layerStartSamples + voice.layerReadIndex;
 
     auto getFadeGain = [&](double exactIdx, float startSmp, float endSmp, float inSmp, float outSmp, float inTen, float outTen) -> float {
@@ -1059,12 +1135,12 @@ void AnatomyAudioProcessor::generateVoiceSample(VoiceState& voice,
     float layerScale = std::pow(2.0f, layerPitchVal / 12.0f);
 
     // Layer 音声の生成
-    if (hasCustomLayer && exactLayerIdx >= 0.0 && exactLayerIdx < static_cast<double>(customLayerBuffer.getNumSamples() - 1))
+    if (hasCustomLayer && exactLayerIdx >= 0.0 && exactLayerIdx < static_cast<double>(layerBuf.getNumSamples() - 1))
     {
         if (effectiveSolo != 1 && effectiveSolo != 2 && layerGain > 0.0f)
         {
-            float l = readInterpolated(customLayerBuffer, 0, exactLayerIdx);
-            float r = customLayerBuffer.getNumChannels() > 1 ? readInterpolated(customLayerBuffer, 1, exactLayerIdx) : l;
+            float l = readInterpolated(layerBuf, 0, exactLayerIdx);
+            float r = layerBuf.getNumChannels() > 1 ? readInterpolated(layerBuf, 1, exactLayerIdx) : l;
             outLayerL = l * layerGain * voice.triggerVelocity * voice.releaseGain;
             outLayerR = r * layerGain * voice.triggerVelocity * voice.releaseGain;
         }
@@ -1074,17 +1150,17 @@ void AnatomyAudioProcessor::generateVoiceSample(VoiceState& voice,
     // Fast Path (Pitch Shift == 1.0, Custom Sample なし)
     if (!hasCustomTrans && !hasCustomTonal && std::abs(transScale - 1.0f) < 0.01f && std::abs(tonalScale - 1.0f) < 0.01f)
     {
-        if (effectiveSolo != 2 && effectiveSolo != 3 && transGain > 0.0f && transBufferThread.getNumSamples() > 0 && exactClickIdx < static_cast<double>(transBufferThread.getNumSamples() - 1))
+        if (effectiveSolo != 2 && effectiveSolo != 3 && transGain > 0.0f && clickBuf.getNumSamples() > 0 && exactClickIdx >= 0.0 && exactClickIdx < static_cast<double>(clickBuf.getNumSamples() - 1))
         {
-            float l = readInterpolated(transBufferThread, 0, exactClickIdx);
-            float r = transBufferThread.getNumChannels() > 1 ? readInterpolated(transBufferThread, 1, exactClickIdx) : l;
+            float l = readInterpolated(clickBuf, 0, exactClickIdx);
+            float r = clickBuf.getNumChannels() > 1 ? readInterpolated(clickBuf, 1, exactClickIdx) : l;
             outTransL = l * transGain * voice.triggerVelocity * voice.releaseGain;
             outTransR = r * transGain * voice.triggerVelocity * voice.releaseGain;
         }
-        if (effectiveSolo != 1 && effectiveSolo != 3 && tonalGain > 0.0f && tonalBufferThread.getNumSamples() > 0 && exactSustainIdx >= 0.0 && exactSustainIdx < static_cast<double>(tonalBufferThread.getNumSamples() - 1))
+        if (effectiveSolo != 1 && effectiveSolo != 3 && tonalGain > 0.0f && sustainBuf.getNumSamples() > 0 && exactSustainIdx >= 0.0 && exactSustainIdx < static_cast<double>(sustainBuf.getNumSamples() - 1))
         {
-            float l = readInterpolated(tonalBufferThread, 0, exactSustainIdx);
-            float r = tonalBufferThread.getNumChannels() > 1 ? readInterpolated(tonalBufferThread, 1, exactSustainIdx) : l;
+            float l = readInterpolated(sustainBuf, 0, exactSustainIdx);
+            float r = sustainBuf.getNumChannels() > 1 ? readInterpolated(sustainBuf, 1, exactSustainIdx) : l;
             outTonalL = l * tonalGain * voice.triggerVelocity * voice.releaseGain;
             outTonalR = r * tonalGain * voice.triggerVelocity * voice.releaseGain;
         }
@@ -1100,7 +1176,7 @@ void AnatomyAudioProcessor::generateVoiceSample(VoiceState& voice,
 
         if (fullMixEndOffsetMs > 0.0f)
         {
-            double curMs = (voice.clickReadIndex / fileSampleRate) * 1000.0;
+            double curMs = (voice.clickReadIndex / baseSr) * 1000.0;
             if (curMs < fullMixStartOffsetMs || curMs >= fullMixEndOffsetMs)
             {
                 outTransL = 0.0f; outTransR = 0.0f;
@@ -1124,10 +1200,10 @@ void AnatomyAudioProcessor::generateVoiceSample(VoiceState& voice,
         return;
     }
 
-    const auto& click = (!hasCustomTrans) ? transBufferThread : customTransBuffer;
-    const auto& sustain = (!hasCustomTonal) ? tonalBufferThread : customTonalBuffer;
+    const auto& click = clickBuf;
+    const auto& sustain = sustainBuf;
 
-    bool transGateOpen = (transGain > 0.0f) && (voice.clickReadIndex < transHoldSamples);
+    bool transGateOpen = (transGain > 0.0f) && (!isTimeMode || voice.clickReadIndex < transHoldSamples);
     bool tonalGateOpen = (tonalGain > 0.0f);
 
     float shiftedClickL = 0.0f, shiftedClickR = 0.0f;
@@ -1137,7 +1213,7 @@ void AnatomyAudioProcessor::generateVoiceSample(VoiceState& voice,
     {
         if (hasCustomTrans)
         {
-            customTransientReplacer.processSampleStereo(voice.clickReadIndex, voice.pitchRatio, transScale, clickHold, clickCurve, hostSampleRate, effectiveSolo, shiftedClickL, shiftedClickR);
+            customTransientReplacer.processSampleStereo(voice.clickReadIndex, voice.pitchRatio, transScale, isTimeMode ? clickHold : 0.0f, clickCurve, hostSampleRate, effectiveSolo, shiftedClickL, shiftedClickR);
         }
         else if (voice.transShifter && click.getNumSamples() > 0)
         {
@@ -1281,9 +1357,18 @@ void AnatomyAudioProcessor::setOffsetsFromUI(int laneIndex, float startMs, float
 
     void AnatomyAudioProcessor::parameterChanged(const juce::String& paramID, float newValue)
     {
-        if (paramID == "clickLength" || paramID == "clickCurve")
+        if (paramID == "clickLength" || paramID == "clickCurve" || paramID == "sepMode")
         {
+            hasDebouncedReanalysis.store(false, std::memory_order_release);
             needsReanalysis.store(true, std::memory_order_release);
+        }
+        else if (paramID == "hybridSplit" || paramID == "hybridFocus" || paramID == "hybridNoise" || paramID == "hybridTight")
+        {
+            if (getSeparationMode() == SeparationMode::Hybrid4D)
+            {
+                pendingReanalysisTimeMs.store(juce::Time::currentTimeMillis(), std::memory_order_relaxed);
+                hasDebouncedReanalysis.store(true, std::memory_order_release);
+            }
         }
 
         // XO リンク同期処理 (S1 と S2 のクロスオーバー周波数を双方向で完全同期)
@@ -1448,6 +1533,7 @@ void AnatomyAudioProcessor::setOffsetsFromUI(int laneIndex, float startMs, float
         if (laneIndex == 1)
         {
             customTransBuffer.makeCopyOf(newBuffer);
+            customTransSampleRate = (sr > 0.0) ? sr : fileSampleRate;
             customTransientReplacer.loadSample(newBuffer, sr);
             transStartOffsetMs = 0.0f;
             transEndOffsetMs = durationMs;
@@ -1457,6 +1543,7 @@ void AnatomyAudioProcessor::setOffsetsFromUI(int laneIndex, float startMs, float
         else if (laneIndex == 2)
         {
             customTonalBuffer.makeCopyOf(newBuffer);
+            customTonalSampleRate = (sr > 0.0) ? sr : fileSampleRate;
             customTonalReplacer.loadSample(newBuffer, sr);
             tonalStartOffsetMs = 0.0f;
             tonalEndOffsetMs = durationMs;
@@ -1466,6 +1553,7 @@ void AnatomyAudioProcessor::setOffsetsFromUI(int laneIndex, float startMs, float
         else if (laneIndex == 3)
         {
             customLayerBuffer.makeCopyOf(newBuffer);
+            customLayerSampleRate = (sr > 0.0) ? sr : fileSampleRate;
             customLayerReplacer.loadSample(newBuffer, sr);
             layerStartOffsetMs = 0.0f;
             layerEndOffsetMs = durationMs;
@@ -1545,6 +1633,18 @@ void AnatomyAudioProcessor::setOffsetsFromUI(int laneIndex, float startMs, float
     {
         if (isAnalysisFinished.exchange(false, std::memory_order_acq_rel)) updateActiveSampleData();
         if (!isThreadRunning()) cleanUpGarbageBin();
+
+        // Hybrid ノブ操作時の 120ms デバウンス（連続ドラッグ中の無駄な再計算を防止）
+        if (hasDebouncedReanalysis.load(std::memory_order_acquire))
+        {
+            const juce::int64 elapsed = juce::Time::currentTimeMillis() - pendingReanalysisTimeMs.load(std::memory_order_relaxed);
+            if (elapsed >= 120)
+            {
+                hasDebouncedReanalysis.store(false, std::memory_order_release);
+                needsReanalysis.store(true, std::memory_order_release);
+            }
+        }
+
         if (!needsReanalysis.load(std::memory_order_acquire)) return;
 
         if (isThreadRunning()) signalThreadShouldExit();
@@ -1564,15 +1664,15 @@ void AnatomyAudioProcessor::setOffsetsFromUI(int laneIndex, float startMs, float
     void AnatomyAudioProcessor::run()
     {
         juce::AudioBuffer<float> localTrans, localTonal;
-        float clickHold = apvts.getRawParameterValue("clickLength")->load();
-        float sustainFade = apvts.getRawParameterValue("clickCurve")->load();
+        const SeparationParams params = buildCurrentSeparationParams();
 
         separator.prepare(fileSampleRate);
-        separator.performSeparation(inputBufferThread, localTrans, localTonal, clickHold, sustainFade, this);
+        separator.performSeparation(inputBufferThread, localTrans, localTonal, params, this);
         if (threadShouldExit()) return;
 
         {
             const juce::ScopedLock sl(lock);
+            lastSeparatedMode = params.mode;
             transBufferThread.makeCopyOf(localTrans);
             tonalBufferThread.makeCopyOf(localTonal);
             transBufferUI.makeCopyOf(localTrans);
@@ -1582,10 +1682,16 @@ void AnatomyAudioProcessor::setOffsetsFromUI(int laneIndex, float startMs, float
 
             fullMixStartOffsetMs = 0.0f;
             fullMixEndOffsetMs = static_cast<float>(durationMs);
-            transStartOffsetMs = 0.0f;
-            transEndOffsetMs = static_cast<float>(durationMs);
-            tonalStartOffsetMs = 0.0f;
-            tonalEndOffsetMs = static_cast<float>(durationMs);
+            if (customTransBuffer.getNumSamples() == 0)
+            {
+                transStartOffsetMs = 0.0f;
+                transEndOffsetMs = static_cast<float>(durationMs);
+            }
+            if (customTonalBuffer.getNumSamples() == 0)
+            {
+                tonalStartOffsetMs = 0.0f;
+                tonalEndOffsetMs = static_cast<float>(durationMs);
+            }
             if (customLayerBuffer.getNumSamples() == 0)
             {
                 layerStartOffsetMs = 0.0f;
@@ -1611,42 +1717,45 @@ void AnatomyAudioProcessor::setOffsetsFromUI(int laneIndex, float startMs, float
 
     void AnatomyAudioProcessor::updateActiveSampleData()
     {
-        const juce::AudioBuffer<float>& transSrc = (customTransBuffer.getNumSamples() > 0) ? customTransBuffer : transBufferThread;
-        const juce::AudioBuffer<float>& tonalSrc = (customTonalBuffer.getNumSamples() > 0) ? customTonalBuffer : tonalBufferThread;
-        const juce::AudioBuffer<float>& layerSrc = customLayerBuffer;
+        juce::AudioBuffer<float> activeTrans, activeTonal, activeLayer;
+        juce::AudioBuffer<float> origTrans, origTonal, rawSnap;
+        bool hasCTrans = false, hasCTonal = false, hasCLayer = false;
+        double baseSr = 44100.0, tSr = 44100.0, oSr = 44100.0, lSr = 44100.0;
+        SeparationMode modeUsed = SeparationMode::TimeDomain;
 
-        const int transSamples = transSrc.getNumSamples();
-        const int tonalSamples = tonalSrc.getNumSamples();
-        const int layerSamples = layerSrc.getNumSamples();
-        const int maxSamples = std::max({ transSamples, tonalSamples, layerSamples });
+        {
+            const juce::ScopedLock sl(lock);
+            hasCTrans = (customTransBuffer.getNumSamples() > 0);
+            hasCTonal = (customTonalBuffer.getNumSamples() > 0);
+            hasCLayer = (customLayerBuffer.getNumSamples() > 0);
 
-        if (maxSamples == 0) return;
+            const juce::AudioBuffer<float>& transSrc = hasCTrans ? customTransBuffer : transBufferThread;
+            const juce::AudioBuffer<float>& tonalSrc = hasCTonal ? customTonalBuffer : tonalBufferThread;
+            const juce::AudioBuffer<float>& layerSrc = customLayerBuffer;
 
-        juce::AudioBuffer<float> activeClick(1, maxSamples);
-        juce::AudioBuffer<float> activeSustain(1, maxSamples);
-        juce::AudioBuffer<float> activeLayer(1, maxSamples);
-        activeClick.clear(); activeSustain.clear(); activeLayer.clear();
+            if (transSrc.getNumSamples() == 0 && tonalSrc.getNumSamples() == 0 && layerSrc.getNumSamples() == 0 && rawInputBuffer.getNumSamples() == 0)
+                return;
 
-        if (currentSoloMode == 0)
-        {
-            if (transSamples > 0) activeClick.copyFrom(0, 0, transSrc, 0, 0, transSamples);
-            if (tonalSamples > 0) activeSustain.copyFrom(0, 0, tonalSrc, 0, 0, tonalSamples);
-            if (layerSamples > 0) activeLayer.copyFrom(0, 0, layerSrc, 0, 0, layerSamples);
-        }
-        else if (currentSoloMode == 1)
-        {
-            if (transSamples > 0) activeClick.copyFrom(0, 0, transSrc, 0, 0, transSamples);
-        }
-        else if (currentSoloMode == 2)
-        {
-            if (tonalSamples > 0) activeSustain.copyFrom(0, 0, tonalSrc, 0, 0, tonalSamples);
-        }
-        else if (currentSoloMode == 3)
-        {
-            if (layerSamples > 0) activeLayer.copyFrom(0, 0, layerSrc, 0, 0, layerSamples);
+            activeTrans.makeCopyOf(transSrc);
+            activeTonal.makeCopyOf(tonalSrc);
+            activeLayer.makeCopyOf(layerSrc);
+            origTrans.makeCopyOf(transBufferThread);
+            origTonal.makeCopyOf(tonalBufferThread);
+            rawSnap.makeCopyOf(rawInputBuffer);
+
+            baseSr   = (fileSampleRate > 0.0) ? fileSampleRate : 44100.0;
+            tSr      = hasCTrans ? customTransSampleRate : baseSr;
+            oSr      = hasCTonal ? customTonalSampleRate : baseSr;
+            lSr      = hasCLayer ? customLayerSampleRate : baseSr;
+            modeUsed = lastSeparatedMode;
         }
 
-        SharedSampleData* newData = new SharedSampleData(std::move(activeClick), std::move(activeSustain), std::move(activeLayer), fileSampleRate);
+        SharedSampleData* newData = new SharedSampleData(
+            std::move(activeTrans), std::move(activeTonal), std::move(activeLayer),
+            std::move(origTrans), std::move(origTonal), std::move(rawSnap),
+            hasCTrans, hasCTonal, hasCLayer,
+            baseSr, tSr, oSr, lSr, modeUsed);
+
         SharedSampleData* oldData = masterSampleData.exchange(newData, std::memory_order_acq_rel);
         if (oldData != nullptr) garbageBin.push_back(oldData);
     }
@@ -2124,6 +2233,8 @@ void OfflineMixRenderer::executeRender()
     int fStartSmp = static_cast<int>((fStart / 1000.0) * sr);
     int fEndSmp = (fEnd > 0.0f) ? static_cast<int>((fEnd / 1000.0) * sr) : maxSamples;
 
+    const bool isTimeMode = (processor.getSeparationMode() == SeparationMode::TimeDomain);
+
     for (int s = 0; s < maxSamples; ++s)
     {
         float tL = 0.0f, tR = 0.0f;
@@ -2134,7 +2245,7 @@ void OfflineMixRenderer::executeRender()
         int exactSustain = oStartSmp + s + tonalOffsetSmp;
         int exactLayer = lStartSmp + s - layerOffsetSamples;
 
-        if (s < tHoldSmp && exactClick >= 0 && exactClick < tEndSmp && exactClick < transSamples)
+        if ((!isTimeMode || s < tHoldSmp) && exactClick >= 0 && exactClick < tEndSmp && exactClick < transSamples)
         {
             float fGain = 1.0f;
             if (tInSmp > 1 && s < tInSmp)
@@ -2298,9 +2409,9 @@ void AnatomyAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
     out.writeInt(static_cast<int>(apvtsBlock.getSize()));
     out.write(apvtsBlock.getData(), apvtsBlock.getSize());
 
-    // 2. マジックナンバーでオーディオデータセクション開始を明示 (ANA2 = Version 2)
+    // 2. マジックナンバーでオーディオデータセクション開始を明示 (ANA2 = Version 3: V1.3.0 Hybrid対応)
     out.writeInt(0x414E4132); // "ANA2"
-    out.writeInt(2);          // Version: 2
+    out.writeInt(3);          // Version: 3
 
     // 3. fileSampleRate
     out.writeDouble(fileSampleRate);
@@ -2397,7 +2508,7 @@ void AnatomyAudioProcessor::setStateInformation(const void* data, int sizeInByte
     if (in.isExhausted()) return;
     int magic = in.readInt();
     int version = 1;
-    if (magic == 0x414E4132) // "ANA2" (Version 2)
+    if (magic == 0x414E4132) // "ANA2" (Version 2/3)
     {
         version = in.readInt();
     }
@@ -2408,6 +2519,13 @@ void AnatomyAudioProcessor::setStateInformation(const void* data, int sizeInByte
     else
     {
         return; // "ANAT" または "ANA2" でなければオーディオ無し
+    }
+
+    // V1.2.x 以前のセッション読み込み時は従来の TimeDomain モードで互換復元
+    if (version < 3)
+    {
+        if (auto* sepParam = apvts.getParameter("sepMode"))
+            sepParam->setValueNotifyingHost(0.0f);
     }
 
     // 3. fileSampleRate
@@ -2661,6 +2779,89 @@ juce::File AnatomyAudioProcessor::getNeighborAudioFile(int laneIndex, bool isNex
         targetIndex = files.size() - 1;
 
     return files[targetIndex];
+}
+
+bool AnatomyAudioProcessor::loadCustomSampleFileFromUI(
+    int laneIndex, const juce::File& file, juce::AudioFormatManager& fm,
+    juce::AudioBuffer<float>& outBufferForWave, double& outSampleRate)
+{
+    if (laneIndex < 1 || laneIndex > 3 || !file.existsAsFile())
+        return false;
+
+    std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(file));
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->numChannels == 0)
+        return false;
+
+    // 安全上限: 最大5分
+    const int maxAllowed = static_cast<int>(std::max(1.0, reader->sampleRate) * 300.0);
+    const int srcSamples = static_cast<int>(std::min<juce::int64>(reader->lengthInSamples, maxAllowed));
+    const int numCh = std::min<int>(static_cast<int>(reader->numChannels), 2);
+    const double srcSr = (reader->sampleRate > 0.0) ? reader->sampleRate : 44100.0;
+
+    juce::AudioBuffer<float> rawBuf(numCh, srcSamples);
+    reader->read(&rawBuf, 0, srcSamples, 0, true, numCh > 1);
+
+    // メイン素材と異なるサンプルレートの場合は高精度 Lagrange リサンプリングで整合
+    double targetSr = fileSampleRate;
+    {
+        const juce::ScopedLock sl(lock);
+        if (rawInputBuffer.getNumSamples() == 0 && fileSampleRate <= 0.0)
+            fileSampleRate = srcSr;
+        else if (rawInputBuffer.getNumSamples() == 0 && transBufferThread.getNumSamples() == 0
+                 && customTransBuffer.getNumSamples() == 0 && customTonalBuffer.getNumSamples() == 0
+                 && customLayerBuffer.getNumSamples() == 0)
+            fileSampleRate = srcSr;
+        targetSr = (fileSampleRate > 0.0) ? fileSampleRate : srcSr;
+    }
+
+    juce::AudioBuffer<float> finalBuf;
+    if (std::abs(srcSr - targetSr) > 1.0)
+    {
+        const double ratio = srcSr / targetSr;
+        const int dstSamples = std::max(1, static_cast<int>(std::round(static_cast<double>(srcSamples) / ratio)));
+        finalBuf.setSize(numCh, dstSamples, false, true, false);
+
+        for (int ch = 0; ch < numCh; ++ch)
+        {
+            juce::LagrangeInterpolator interp;
+            interp.reset();
+            interp.process(ratio, rawBuf.getReadPointer(ch), finalBuf.getWritePointer(ch), dstSamples);
+        }
+    }
+    else
+    {
+        finalBuf = std::move(rawBuf);
+    }
+
+    storeCustomSampleFromUI(laneIndex, finalBuf, targetSr);
+    setLastLoadedFile(laneIndex, file);
+    setCustomSampleName(laneIndex, file.getFileNameWithoutExtension().substring(0, 8));
+
+    outBufferForWave = std::move(finalBuf);
+    outSampleRate = targetSr;
+    return true;
+}
+
+juce::File AnatomyAudioProcessor::getRandomAudioFile(int laneIndex)
+{
+    if (laneIndex < 1 || laneIndex > 3)
+        return {};
+
+    juce::File currentFile = lastLoadedFiles[laneIndex];
+    juce::File fallbackDir;
+    if (currentFile.existsAsFile())
+        fallbackDir = currentFile.getParentDirectory();
+    else if (lastLoadedFiles[0].existsAsFile())
+        fallbackDir = lastLoadedFiles[0].getParentDirectory();
+
+    return sampleFolderManager.pickRandomFile(laneIndex, currentFile, fallbackDir);
+}
+
+juce::File AnatomyAudioProcessor::getPreviousRandomAudioFile(int laneIndex)
+{
+    if (laneIndex < 1 || laneIndex > 3)
+        return {};
+    return sampleFolderManager.popPreviousHistoryFile(laneIndex);
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new AnatomyAudioProcessor(); }

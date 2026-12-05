@@ -2,11 +2,13 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_core/juce_core.h>
 #include <memory>
 #include <atomic>
 #include <vector>
 #include "DSP/HpssSeparator.h"
+#include "DSP/SampleFolderManager.h"
 #include "DSP/SharedSampleData.h"
 #include "DSP/VoiceState.h"
 #include "DSP/TransientReplacer.h"
@@ -81,8 +83,18 @@ public:
 
     void handleAsyncReanalysis();
 
-    bool isCurrentlyProcessing() const { return isThreadRunning() || needsReanalysis.load(std::memory_order_acquire); }
+    bool isCurrentlyProcessing() const { return isThreadRunning() || needsReanalysis.load(std::memory_order_acquire) || hasDebouncedReanalysis.load(std::memory_order_acquire); }
     float getHpssProgress() const { return separator.getProgress(); }
+
+    SeparationMode getSeparationMode() const noexcept
+    {
+        if (cachedSepMode != nullptr)
+            return (cachedSepMode->load(std::memory_order_relaxed) >= 0.5f) ? SeparationMode::Hybrid4D : SeparationMode::TimeDomain;
+        return SeparationMode::TimeDomain;
+    }
+
+    SeparationProfile getSeparationProfile() const noexcept { return separator.getLastProfile(); }
+    SeparationParams buildCurrentSeparationParams() const noexcept;
 
     int getSoloMode() const { return currentSoloMode.load(std::memory_order_acquire); }
     void setSoloMode(int mode);
@@ -136,6 +148,16 @@ public:
 
     void storeCustomSampleFromUI(int laneIndex, const juce::AudioBuffer<float>& newBuffer, double sr) noexcept;
     void clearCustomSampleFromUI(int laneIndex) noexcept;
+
+    // 異サンプルレート自動リサンプリング対応のカスタムサンプル読込 (Browse / D&D / ◀▶ / Random 共通)
+    bool loadCustomSampleFileFromUI(int laneIndex, const juce::File& file, juce::AudioFormatManager& fm,
+                                    juce::AudioBuffer<float>& outBufferForWave, double& outSampleRate);
+
+    SampleFolderManager& getSampleFolderManager() noexcept { return sampleFolderManager; }
+    const SampleFolderManager& getSampleFolderManager() const noexcept { return sampleFolderManager; }
+
+    juce::File getRandomAudioFile(int laneIndex);
+    juce::File getPreviousRandomAudioFile(int laneIndex);
 
     int snapToZeroCrossing(const juce::AudioBuffer<float>& buffer, int targetSample) noexcept;
 
@@ -204,9 +226,15 @@ private:
     juce::CriticalSection lock;
 
     std::atomic<bool> needsReanalysis{ false };
+    std::atomic<bool> hasDebouncedReanalysis{ false };
+    std::atomic<juce::int64> pendingReanalysisTimeMs{ 0 };
     std::atomic<bool> isAnalysisFinished{ false };
+    SeparationMode lastSeparatedMode = SeparationMode::TimeDomain;
 
     double fileSampleRate = 44100.0;
+    double customTransSampleRate = 44100.0;
+    double customTonalSampleRate = 44100.0;
+    double customLayerSampleRate = 44100.0;
     double currentSampleRate = 44100.0;
     float releaseFactor = 0.95f;
 
@@ -329,7 +357,15 @@ private:
     };
 
     LaneParamCache cachedLanes[4]; // 0=trans, 1=tonal, 2=full, 3=layer
+    std::atomic<float>* cachedSepMode     = nullptr;
+    std::atomic<float>* cachedHybridSplit = nullptr;
+    std::atomic<float>* cachedHybridFocus = nullptr;
+    std::atomic<float>* cachedHybridNoise = nullptr;
+    std::atomic<float>* cachedHybridTight = nullptr;
     void initParamCache();
+
+    // --- 複数参照フォルダ管理 & Random 抽選 (Transient / Tonal / Layer) ---
+    SampleFolderManager sampleFolderManager;
 
     // --- ディレクトリ走査キャッシュ (◀▶ サンプル切替高速化) ---
     juce::CriticalSection dirScanLock;

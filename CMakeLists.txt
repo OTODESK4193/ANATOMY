@@ -1,6 +1,31 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(ANATOMY VERSION 1.2.0 LANGUAGES C CXX)
+# ==============================================================================
+# 単一バージョンソース (VERSION ファイル: 1.3.0 -> 1.3.1 -> 1.3.2 ...)
+# ==============================================================================
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" ANATOMY_VERSION_RAW)
+string(REGEX MATCH "([0-9]+)\\.([0-9]+)\\.([0-9]+)" ANATOMY_VERSION_MATCH "${ANATOMY_VERSION_RAW}")
+if(NOT ANATOMY_VERSION_MATCH)
+    message(FATAL_ERROR "Invalid VERSION file content: '${ANATOMY_VERSION_RAW}'")
+endif()
+set(ANATOMY_VERSION "${CMAKE_MATCH_0}")
+set(ANATOMY_VERSION_MAJOR "${CMAKE_MATCH_1}")
+set(ANATOMY_VERSION_MINOR "${CMAKE_MATCH_2}")
+set(ANATOMY_VERSION_PATCH "${CMAKE_MATCH_3}")
+
+if(POLICY CMP0141)
+    cmake_policy(SET CMP0141 NEW)
+    set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
+endif()
+
+project(ANATOMY VERSION ${ANATOMY_VERSION} LANGUAGES C CXX)
+
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/BuildVersion.h.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/BuildVersion.h"
+    @ONLY
+)
 
 # ==============================================================================
 # VST3の互換エラーと過去キャッシュの干渉を徹底排除 (重要)
@@ -39,7 +64,11 @@ juce_add_plugin(${PROJECT_NAME}
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     VST3_AUTO_MANIFEST FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE
-    VERSION "1.2.0"
+    VERSION "${ANATOMY_VERSION}"
+)
+
+target_include_directories(${PROJECT_NAME} PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
 )
 
 # ==============================================================================
@@ -47,7 +76,7 @@ juce_add_plugin(${PROJECT_NAME}
 # ==============================================================================
 target_compile_options(${PROJECT_NAME} PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:
-        $<$<CONFIG:Release>:/O2 /fp:fast> /arch:AVX2 /wd4819 /utf-8
+        $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/O2 /fp:fast> /arch:AVX2 /wd4819 /utf-8
     >
 )
 
@@ -61,6 +90,7 @@ target_sources(${PROJECT_NAME} PRIVATE
     Source/PluginEditor.h
     "Source/DSP/HpssSeparator.h"
     "Source/DSP/HpssSeparator.cpp"
+    "Source/DSP/SampleFolderManager.h"
     "Source/DSP/SharedSampleData.h"
     "Source/DSP/VoiceState.h"
     "Source/DSP/TransientReplacer.h"
@@ -90,6 +120,8 @@ target_sources(${PROJECT_NAME} PRIVATE
     "Source/UI/TonalLaneView.h"
     "Source/UI/LayerLaneView.h"
     "Source/UI/FullMixLaneView.h"
+    "Source/UI/FolderMenuHelper.h"
+    "Source/UI/SeparationBar.h"
     "Source/UI/FxSlotCard.h"
     "Source/UI/FxSlotCard.cpp"
     "Source/UI/FxRackView.h"

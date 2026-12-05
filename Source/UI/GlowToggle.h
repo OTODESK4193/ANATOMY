@@ -30,20 +30,20 @@ public:
         g.drawRoundedRectangle(r, 4.0f, on ? 1.5f : 1.0f);
 
         // LEDインジケーター
-        const float ledX = r.getX() + 10.0f;
+        const float ledX = r.getX() + 9.0f;
         const float ledY = r.getCentreY();
         if (on)
         {
             g.setColour(accent.withAlpha(0.40f)); // グロー
-            g.fillEllipse(ledX - 6.0f, ledY - 6.0f, 12.0f, 12.0f);
+            g.fillEllipse(ledX - 5.5f, ledY - 5.5f, 11.0f, 11.0f);
         }
         g.setColour(on ? accent : AnatomyColors::textDim.withAlpha(0.45f));
-        g.fillEllipse(ledX - 3.0f, ledY - 3.0f, 6.0f, 6.0f);
+        g.fillEllipse(ledX - 2.8f, ledY - 2.8f, 5.6f, 5.6f);
 
         // テキスト
         g.setColour(on ? AnatomyColors::text : AnatomyColors::textDim);
-        g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
-        g.drawText(getButtonText(), (int)ledX + 8, 0, getWidth() - (int)ledX - 10, getHeight(),
+        g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
+        g.drawText(getButtonText(), (int)ledX + 7, 0, getWidth() - (int)ledX - 9, getHeight(),
                    juce::Justification::centredLeft);
     }
 

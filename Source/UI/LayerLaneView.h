@@ -12,6 +12,7 @@
 #include "ValueKnob.h"
 #include "GlowToggle.h"
 #include "DragExportButton.h"
+#include "FolderMenuHelper.h"
 #include "ColorPalette.h"
 #include <functional>
 #include <memory>
@@ -36,6 +37,8 @@ public:
         };
 
         styleBtn(browseBtn, AnatomyColors::peach);
+        styleBtn(dirBtn,    AnatomyColors::peach);
+        styleBtn(rndBtn,    AnatomyColors::peach);
         styleBtn(prevBtn,   AnatomyColors::peach);
         styleBtn(nextBtn,   AnatomyColors::peach);
         styleBtn(resetBtn,  AnatomyColors::textDim);
@@ -44,6 +47,15 @@ public:
         browseBtn.setButtonText(sName.isNotEmpty() ? sName : "BROWSE");
         browseBtn.onClick = [this] { openBrowser(); };
         addAndMakeVisible(browseBtn);
+
+        updateDirButtonText();
+        dirBtn.setTooltip("Manage multiple sample folders for Layer");
+        dirBtn.onClick = [this] { openFolderMenu(); };
+        addAndMakeVisible(dirBtn);
+
+        rndBtn.onClick = [this] { loadRandomSample(); };
+        rndBtn.onRightClick = [this] { loadPreviousRandomSample(); };
+        addAndMakeVisible(rndBtn);
 
         prevBtn.onClick = [this] { navigateSample(false); };
         nextBtn.onClick = [this] { navigateSample(true); };
@@ -150,7 +162,7 @@ public:
         // ヘッダー部
         g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
         g.setColour(AnatomyColors::peach);
-        g.drawText("LAYER", 12, 6, getWidth() - 250, 20, juce::Justification::centredLeft);
+        g.drawText("LAYER", 12, 6, 100, 20, juce::Justification::centredLeft);
 
         // ヘッダー下仕切り線
         g.setColour(AnatomyColors::panelLine);
@@ -159,17 +171,19 @@ public:
 
     void resized() override
     {
-        // ヘッダーボタン: 右上 (BROWSE 52, PREV 22, NEXT 22, RESET 44, EXPORT 50, SOLO 56, SNAP 56)
-        int gap = 4;
+        // ヘッダーボタン: 右上 (BROWSE 54, DIR 44, RND 36, ◀ 20, ▶ 20, RESET 42, EXPORT 46, SOLO 52, SNAP 52)
+        int gap = 3;
         int bx = getWidth() - 8;
 
-        bx -= 56; snapToggle.setBounds(bx, 5, 56, 21);
-        bx -= (gap + 56); soloToggle.setBounds(bx, 5, 56, 21);
-        bx -= (gap + 50); exportBtn.setBounds(bx, 5, 50, 21);
-        bx -= (gap + 44); resetBtn.setBounds(bx, 5, 44, 21);
-        bx -= (gap + 22); nextBtn.setBounds(bx, 5, 22, 21);
-        bx -= (gap + 22); prevBtn.setBounds(bx, 5, 22, 21);
-        bx -= (gap + 52); browseBtn.setBounds(bx, 5, 52, 21);
+        bx -= 52; snapToggle.setBounds(bx, 5, 52, 21);
+        bx -= (gap + 52); soloToggle.setBounds(bx, 5, 52, 21);
+        bx -= (gap + 46); exportBtn.setBounds(bx, 5, 46, 21);
+        bx -= (gap + 42); resetBtn.setBounds(bx, 5, 42, 21);
+        bx -= (gap + 20); nextBtn.setBounds(bx, 5, 20, 21);
+        bx -= (gap + 20); prevBtn.setBounds(bx, 5, 20, 21);
+        bx -= (gap + 36); rndBtn.setBounds(bx, 5, 36, 21);
+        bx -= (gap + 44); dirBtn.setBounds(bx, 5, 44, 21);
+        bx -= (gap + 54); browseBtn.setBounds(bx, 5, 54, 21);
 
         // 右端ノブエリア (3基: OFFSET, PITCH, GAIN)
         int knobW = 56;
@@ -201,7 +215,7 @@ public:
     {
         if (files.size() != 1) return false;
         auto ext = juce::File(files[0]).getFileExtension().toLowerCase();
-        return ext == ".wav" || ext == ".aif" || ext == ".aiff" || ext == ".flac";
+        return ext == ".wav" || ext == ".aif" || ext == ".aiff" || ext == ".flac" || ext == ".mp3";
     }
 
     void filesDropped(const juce::StringArray& files, int, int) override
@@ -244,18 +258,14 @@ private:
 
     void loadFile(const juce::File& file)
     {
-        std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
-        if (reader != nullptr)
+        juce::AudioBuffer<float> waveBuf;
+        double sr = 44100.0;
+        if (processor.loadCustomSampleFileFromUI(3, file, formatManager, waveBuf, sr))
         {
-            juce::AudioBuffer<float> tempBuf((int)reader->numChannels, (int)reader->lengthInSamples);
-            reader->read(&tempBuf, 0, (int)reader->lengthInSamples, 0, true, true);
-            processor.storeCustomSampleFromUI(3, tempBuf, reader->sampleRate);
-            processor.setLastLoadedFile(3, file);
-            auto name = file.getFileNameWithoutExtension().substring(0, 8);
-            processor.setCustomSampleName(3, name);
-            browseBtn.setButtonText(name);
-            waveform.setOffsets(0.0f, (float)(tempBuf.getNumSamples() / reader->sampleRate) * 1000.0f, reader->sampleRate);
-            waveform.setBuffer(tempBuf);
+            browseBtn.setButtonText(processor.getCustomSampleName(3));
+            waveform.setOffsets(0.0f, static_cast<float>((waveBuf.getNumSamples() / sr) * 1000.0), sr);
+            waveform.setBuffer(waveBuf);
+            if (onSelectLane) onSelectLane();
             if (onSampleChanged) onSampleChanged();
         }
     }
@@ -267,12 +277,54 @@ private:
             loadFile(file);
     }
 
+    void updateDirButtonText()
+    {
+        dirBtn.setButtonText(FolderMenuHelper::formatDirButtonText(processor.getSampleFolderManager(), 3));
+    }
+
+    void openFolderMenu()
+    {
+        FolderMenuHelper::showFolderPopupMenu(
+            this, &dirBtn, fileChooser, processor.getSampleFolderManager(),
+            3, "LAYER", processor.getLastLoadedFile(3),
+            [this] { updateDirButtonText(); });
+    }
+
+    void loadRandomSample()
+    {
+        auto file = processor.getRandomAudioFile(3);
+        if (file.existsAsFile())
+        {
+            loadFile(file);
+            return;
+        }
+        auto lastFile = processor.getLastLoadedFile(3);
+        juce::File initDir = lastFile.existsAsFile() ? lastFile.getParentDirectory() : juce::File();
+        FolderMenuHelper::launchAddFolderChooser(
+            this, fileChooser, processor.getSampleFolderManager(),
+            3, "LAYER", initDir,
+            [this] {
+                updateDirButtonText();
+                auto picked = processor.getRandomAudioFile(3);
+                if (picked.existsAsFile()) loadFile(picked);
+            });
+    }
+
+    void loadPreviousRandomSample()
+    {
+        auto prev = processor.getPreviousRandomAudioFile(3);
+        if (prev.existsAsFile())
+            loadFile(prev);
+    }
+
     AnatomyAudioProcessor& processor;
     juce::AudioFormatManager formatManager;
 
     WaveformComponent waveform;
 
     juce::TextButton browseBtn;
+    juce::TextButton dirBtn;
+    RandomSampleButton rndBtn{ "RND" };
     juce::TextButton prevBtn { juce::CharPointer_UTF8("\xe2\x97\x80") };
     juce::TextButton nextBtn { juce::CharPointer_UTF8("\xe2\x96\xb6") };
     juce::TextButton resetBtn;

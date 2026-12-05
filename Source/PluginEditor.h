@@ -17,6 +17,7 @@
 #include "UI/TransientLaneView.h"
 #include "UI/TonalLaneView.h"
 #include "UI/LayerLaneView.h"
+#include "UI/SeparationBar.h"
 #include "UI/FxRackView.h"
 #include <memory>
 
@@ -59,6 +60,9 @@ private:
     int lastThemeIndex = 0;
     bool wasProcessing = false;
 
+    // --- 1.5段目: Separation Engine Bar ---
+    SeparationBar separationBar;
+
     // --- 2段目: FullMix & Layer (50% スプリット) ---
     FullMixLaneView fullMixLane;
     LayerLaneView layerLane;
@@ -69,6 +73,8 @@ private:
 
     // --- 4段目: Card FX Rack ---
     FxRackView fxRackView;
+
+    std::unique_ptr<juce::TooltipWindow> tooltipWindow;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AnatomyAudioProcessorEditor)
 };
