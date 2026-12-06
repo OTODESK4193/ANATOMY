@@ -139,6 +139,7 @@ target_sources(${PROJECT_NAME} PRIVATE
     "Source/UI/FxSlotCard.h"
     "Source/UI/FxSlotCard.cpp"
     "Source/UI/AllPassUiHelpers.h"
+    "Source/UI/FxVisualizers.h"
     "Source/UI/FxRackView.h"
     "Source/UI/FxRackView.cpp"
 )

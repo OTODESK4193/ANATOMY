@@ -55,6 +55,7 @@ public:
         dirBtn.onClick = [this] { openFolderMenu(); };
         addAndMakeVisible(dirBtn);
 
+        rndBtn.setAccentGetter([] { return AnatomyColors::peach; });
         rndBtn.onClick = [this] { loadRandomSample(); };
         rndBtn.onRightClick = [this] { loadPreviousRandomSample(); };
         addAndMakeVisible(rndBtn);
@@ -64,7 +65,8 @@ public:
         addAndMakeVisible(prevBtn);
         addAndMakeVisible(nextBtn);
 
-        resetBtn.setButtonText("RESET");
+        resetBtn.setButtonText("RST");
+        resetBtn.setTooltip("Clear Layer sample");
         resetBtn.onClick = [this] {
             processor.clearCustomSampleFromUI(3);
             processor.setCustomSampleName(3, {});
@@ -96,24 +98,26 @@ public:
         addAndMakeVisible(snapToggle);
 
         // ノブ設定 (3基: OFFSET, PITCH, GAIN を右端に配置)
-        auto setupKnob = [this](ValueKnob& k, juce::Label& l, const juce::String& text, juce::Colour c) {
+        auto setupKnob = [this](ValueKnob& k, juce::Label& l, const juce::String& text,
+                                juce::Colour c, const juce::String& paramId) {
             k.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
             k.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 58, 14);
             k.setColour(juce::Slider::rotarySliderFillColourId, c);
             k.setColour(juce::Slider::textBoxTextColourId, AnatomyColors::text);
             k.setPopupDisplayEnabled(true, true, this);
+            k.bindDefaultFromParameter(processor.apvts.getParameter(paramId));
             addAndMakeVisible(k);
 
             l.setText(text, juce::dontSendNotification);
-            l.setFont(juce::Font(juce::FontOptions(9.0f, juce::Font::bold)));
+            l.setFont(AnatomyColors::monoFont(8.5f, true));
             l.setJustificationType(juce::Justification::centred);
-            l.setColour(juce::Label::textColourId, c.withAlpha(0.9f));
+            l.setColour(juce::Label::textColourId, c.withAlpha(0.92f));
             addAndMakeVisible(l);
         };
 
-        setupKnob(knobOffset, lblOffset, "OFFSET (ms)", AnatomyColors::peach);
-        setupKnob(knobPitch,  lblPitch,  "PITCH (st)",   AnatomyColors::peach);
-        setupKnob(knobGain,   lblGain,   "GAIN (dB)",   AnatomyColors::peach);
+        setupKnob(knobOffset, lblOffset, "OFFSET", AnatomyColors::peach, "layerOffset");
+        setupKnob(knobPitch,  lblPitch,  "PITCH",  AnatomyColors::peach, "layerPitch");
+        setupKnob(knobGain,   lblGain,   "GAIN",   AnatomyColors::peach, "layerGain");
 
         attachOffset = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
             processor.apvts, "layerOffset", knobOffset);
@@ -132,6 +136,27 @@ public:
     void setWaveBuffer(const juce::AudioBuffer<float>& buf) { waveform.setBuffer(buf); }
     void setWaveOffsets(float s, float e, double sr) { waveform.setOffsets(s, e, sr); }
     void setWaveFade(float inMs, float outMs, float inTension, float outTension) { waveform.setFade(inMs, outMs, inTension, outTension); }
+    void setPlayheadMs(float ms) noexcept { waveform.setPlayheadMs(ms); }
+    void invalidateWaveformCache() noexcept { waveform.invalidateCache(); }
+    void updateThemeColors()
+    {
+        auto styleBtn = [](juce::TextButton& b, juce::Colour c) {
+            b.setColour(juce::TextButton::buttonColourId, AnatomyColors::knobTrack);
+            b.setColour(juce::TextButton::textColourOffId, c);
+        };
+        styleBtn(browseBtn, AnatomyColors::peach);
+        styleBtn(dirBtn,    AnatomyColors::peach);
+        styleBtn(resetBtn,  AnatomyColors::textDim);
+        for (auto* k : { &knobOffset, &knobPitch, &knobGain })
+        {
+            k->setColour(juce::Slider::rotarySliderFillColourId, AnatomyColors::peach);
+            k->setColour(juce::Slider::textBoxTextColourId, AnatomyColors::text);
+        }
+        for (auto* l : { &lblOffset, &lblPitch, &lblGain })
+            l->setColour(juce::Label::textColourId, AnatomyColors::peach.withAlpha(0.92f));
+        waveform.invalidateCache();
+        repaint();
+    }
 
     void updateSoloState()
     {
@@ -163,61 +188,52 @@ public:
 
     void paint(juce::Graphics& g) override
     {
-        auto bounds = getLocalBounds().toFloat();
+        const auto bounds = getLocalBounds().toFloat();
+        AnatomyDraw::drawChassisPanel(g, bounds, AnatomyColors::peach, isSelected, 6.0f);
+        AnatomyDraw::drawChannelTag(g, 10, 5, "CH.02", "LAYER", AnatomyColors::peach, isSelected);
 
-        // パネル背景
-        g.setColour(AnatomyColors::panel);
-        g.fillRoundedRectangle(bounds, 8.0f);
-
-        // アクセント枠線
-        g.setColour(isSelected ? AnatomyColors::peach.withAlpha(0.85f) : AnatomyColors::panelLine);
-        g.drawRoundedRectangle(bounds.reduced(0.5f), 8.0f, isSelected ? 1.5f : 1.0f);
-
-        // ヘッダー部
-        g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
-        g.setColour(AnatomyColors::peach);
-        g.drawText("LAYER", 12, 6, 100, 20, juce::Justification::centredLeft);
-
-        // ヘッダー下仕切り線
         g.setColour(AnatomyColors::panelLine);
+        if (nextBtn.getRight() + 4 < resetBtn.getX())
+            g.fillRect(nextBtn.getRight() + 4, 8, 1, 15);
+        if (exportBtn.getRight() + 4 < soloToggle.getX())
+            g.fillRect(exportBtn.getRight() + 4, 8, 1, 15);
+
         g.fillRect(10, 30, getWidth() - 20, 1);
     }
 
     void resized() override
     {
-        // ヘッダーボタン: 右上 (BROWSE 54, DIR 44, RND 36, ◀ 24, ▶ 24, RESET 42, EXPORT 46, SOLO 52, SNAP 52)
-        int gap = 3;
+        const int gIn = 2;
+        const int gOut = 9;
         int bx = getWidth() - 8;
 
         bx -= 52; snapToggle.setBounds(bx, 5, 52, 21);
-        bx -= (gap + 52); soloToggle.setBounds(bx, 5, 52, 21);
-        bx -= (gap + 46); exportBtn.setBounds(bx, 5, 46, 21);
-        bx -= (gap + 42); resetBtn.setBounds(bx, 5, 42, 21);
-        bx -= (gap + 24); nextBtn.setBounds(bx, 5, 24, 21);
-        bx -= (gap + 24); prevBtn.setBounds(bx, 5, 24, 21);
-        bx -= (gap + 36); rndBtn.setBounds(bx, 5, 36, 21);
-        bx -= (gap + 44); dirBtn.setBounds(bx, 5, 44, 21);
-        bx -= (gap + 54); browseBtn.setBounds(bx, 5, 54, 21);
+        bx -= (gIn + 48); soloToggle.setBounds(bx, 5, 48, 21);
+        bx -= (gOut + 46); exportBtn.setBounds(bx, 5, 46, 21);
+        bx -= (gIn + 34); resetBtn.setBounds(bx, 5, 34, 21);
+        bx -= (gOut + 22); nextBtn.setBounds(bx, 5, 22, 21);
+        bx -= (gIn + 22); prevBtn.setBounds(bx, 5, 22, 21);
+        bx -= (gIn + 24); rndBtn.setBounds(bx, 5, 24, 21);
+        bx -= (gIn + 42); dirBtn.setBounds(bx, 5, 42, 21);
+        bx -= (gIn + 54); browseBtn.setBounds(bx, 5, 54, 21);
 
-        // 右端ノブエリア (3基: OFFSET, PITCH, GAIN)
         int knobW = 56;
         int knobAreaW = knobW * 3 + 12;
         int knobAreaX = getWidth() - knobAreaW - 10;
-        int knobY = 36;
+        int knobY = 35;
 
         lblOffset.setBounds(knobAreaX, knobY, knobW, 14);
-        knobOffset.setBounds(knobAreaX, knobY + 16, knobW, 56);
+        knobOffset.setBounds(knobAreaX, knobY + 15, knobW, 56);
 
         lblPitch.setBounds(knobAreaX + knobW + 6, knobY, knobW, 14);
-        knobPitch.setBounds(knobAreaX + knobW + 6, knobY + 16, knobW, 56);
-        pitchModeBtn.setBounds(knobPitch.getX() - 6, knobPitch.getBottom() + 4, 68, 20);
+        knobPitch.setBounds(knobAreaX + knobW + 6, knobY + 15, knobW, 56);
+        pitchModeBtn.setBounds(knobPitch.getX() - 6, knobPitch.getBottom() + 3, 68, 20);
 
         lblGain.setBounds(knobAreaX + (knobW + 6) * 2, knobY, knobW, 14);
-        knobGain.setBounds(knobAreaX + (knobW + 6) * 2, knobY + 16, knobW, 56);
+        knobGain.setBounds(knobAreaX + (knobW + 6) * 2, knobY + 15, knobW, 56);
 
-        // 波形エリア (左側からノブの手前まで)
         int waveW = knobAreaX - 18;
-        waveform.setBounds(10, 36, waveW, getHeight() - 44);
+        waveform.setBounds(10, 35, waveW, getHeight() - 43);
     }
 
     void mouseDown(const juce::MouseEvent&) override
@@ -349,9 +365,9 @@ private:
     ArrowNavButton prevBtn { false, [] { return AnatomyColors::peach; } };
     ArrowNavButton nextBtn { true,  [] { return AnatomyColors::peach; } };
     juce::TextButton resetBtn;
-    DragExportButton exportBtn{ "EXPORT", AnatomyColors::peach };
-    GlowToggle soloToggle{ "SOLO", AnatomyColors::peach };
-    GlowToggle snapToggle{ "SNAP", AnatomyColors::mint };
+    DragExportButton exportBtn{ "EXP", [] { return AnatomyColors::peach; } };
+    GlowToggle soloToggle{ "SOLO", [] { return AnatomyColors::peach; } };
+    GlowToggle snapToggle{ "SNAP", [] { return AnatomyColors::mint; }, GlowToggle::IconKind::ZeroCross };
 
     ValueKnob knobOffset;
     ValueKnob knobPitch;

@@ -122,6 +122,7 @@ void FxSlotCard::setEffectType(int fxType)
 
         if (proc.apvts.getParameter(pre + "OttDepth") != nullptr)
         {
+            amountKnob.bindDefaultFromParameter(proc.apvts.getParameter(pre + "OttDepth"));
             amountAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
                 proc.apvts, pre + "OttDepth", amountKnob);
         }
@@ -142,6 +143,7 @@ void FxSlotCard::setEffectType(int fxType)
 
         if (proc.apvts.getParameter(pre + "Ott2Depth") != nullptr)
         {
+            s2AmountKnob.bindDefaultFromParameter(proc.apvts.getParameter(pre + "Ott2Depth"));
             s2AmountAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
                 proc.apvts, pre + "Ott2Depth", s2AmountKnob);
         }
@@ -168,6 +170,7 @@ void FxSlotCard::setEffectType(int fxType)
 
         if (proc.apvts.getParameter(pre + "ApFreq") != nullptr)
         {
+            amountKnob.bindDefaultFromParameter(proc.apvts.getParameter(pre + "ApFreq"));
             amountAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
                 proc.apvts, pre + "ApFreq", amountKnob);
         }
@@ -182,6 +185,7 @@ void FxSlotCard::setEffectType(int fxType)
 
         if (proc.apvts.getParameter(pre + "ApAmount") != nullptr)
         {
+            s2AmountKnob.bindDefaultFromParameter(proc.apvts.getParameter(pre + "ApAmount"));
             s2AmountAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
                 proc.apvts, pre + "ApAmount", s2AmountKnob);
         }
@@ -228,6 +232,7 @@ void FxSlotCard::setEffectType(int fxType)
         amountKnob.setAlpha(1.0f);
         if (proc.apvts.getParameter(mixParamId) != nullptr)
         {
+            amountKnob.bindDefaultFromParameter(proc.apvts.getParameter(mixParamId));
             amountAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
                 proc.apvts, mixParamId, amountKnob);
         }
@@ -250,50 +255,88 @@ void FxSlotCard::setEffectType(int fxType)
     repaint();
 }
 
+void FxSlotCard::updateThemeColors()
+{
+    typeBox.setColour(juce::ComboBox::backgroundColourId, AnatomyColors::scopeBg);
+    typeBox.setColour(juce::ComboBox::textColourId, AnatomyColors::text);
+    typeBox.setColour(juce::ComboBox::outlineColourId, AnatomyColors::panelLine);
+    setEffectType(getEffectType());
+}
+
 void FxSlotCard::paint(juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat();
+    const int fxType = getEffectType();
+    const bool hasFx = (fxType >= 0);
 
-    // 背景
-    g.setColour(selected ? AnatomyColors::panel.brighter(0.08f) : AnatomyColors::panel);
-    g.fillRoundedRectangle(bounds, 8.0f);
+    const juce::Colour routeAccent = (currentRoute == TargetRoute::Transient) ? AnatomyColors::accentTransient :
+                                     (currentRoute == TargetRoute::Tonal)     ? AnatomyColors::accentTonal :
+                                     (currentRoute == TargetRoute::Layer)     ? AnatomyColors::peach :
+                                                                                AnatomyColors::accentFull;
 
-    // 枠線
-    juce::Colour border = AnatomyColors::panelLine;
-    float borderW = 1.0f;
+    if (hasFx)
+    {
+        AnatomyDraw::drawChassisPanel(g, bounds, routeAccent, selected, 5.5f);
+
+        // 非選択時でも有効モジュールは上端に細い通電バー
+        if (!selected)
+        {
+            g.setColour(routeAccent.withAlpha(0.55f));
+            g.fillRect(bounds.getX() + 6.0f, bounds.getY() + 0.5f, bounds.getWidth() - 12.0f, 1.5f);
+        }
+    }
+    else
+    {
+        // 空スロット: 暗いリセスドベイ + 破線ボーダー
+        AnatomyDraw::drawRecessedWell(g, bounds, 5.5f);
+        juce::Path p;
+        p.addRoundedRectangle(bounds.reduced(0.8f), 5.5f);
+        const float dash[2] = { 4.0f, 3.5f };
+        juce::PathStrokeType stroke(selected ? 1.25f : 0.9f);
+        juce::Path dashed;
+        stroke.createDashedStroke(dashed, p, dash, 2);
+        g.setColour(selected ? routeAccent.withAlpha(0.75f) : AnatomyColors::panelLine.withAlpha(0.75f));
+        g.fillPath(dashed);
+    }
+
     if (dragOver)
     {
-        border = AnatomyColors::mint.withAlpha(0.9f);
-        borderW = 2.0f;
+        g.setColour(AnatomyColors::mint.withAlpha(0.95f));
+        g.drawRoundedRectangle(bounds.reduced(0.75f), 5.5f, 2.0f);
     }
-    else if (selected)
-    {
-        juce::Colour accent = (currentRoute == TargetRoute::Transient) ? AnatomyColors::accentTransient :
-                              (currentRoute == TargetRoute::Tonal)     ? AnatomyColors::accentTonal :
-                                                                         AnatomyColors::accentFull;
-        border = accent.withAlpha(0.85f);
-        borderW = 1.6f;
-    }
-    g.setColour(border);
-    g.drawRoundedRectangle(bounds.reduced(0.75f), 8.0f, borderW);
 
     // ヘッダーバー (ドラッグハンドル領域)
-    g.setColour(AnatomyColors::knobTrack.withAlpha(0.6f));
-    g.fillRoundedRectangle(bounds.withHeight(22.0f), 8.0f);
+    g.setColour(hasFx ? AnatomyColors::scopeBg.withAlpha(0.65f) : juce::Colours::black.withAlpha(0.25f));
+    g.fillRoundedRectangle(bounds.withHeight(21.0f).reduced(1.0f, 1.0f), 4.5f);
 
-    juce::Colour titleColour = selected ? ((currentRoute == TargetRoute::Transient) ? AnatomyColors::accentTransient :
-                                          (currentRoute == TargetRoute::Tonal)     ? AnatomyColors::accentTonal :
-                                                                                     AnatomyColors::accentFull)
-                                        : AnatomyColors::textDim;
-    g.setColour(titleColour);
-    g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
-    g.drawText("SLOT " + juce::String(slot + 1), 8, 2, 70, 18, juce::Justification::centredLeft);
+    // 稼働ステータス LED
+    const float ledX = 9.0f;
+    const float ledY = 10.5f;
+    if (hasFx)
+    {
+        g.setColour(routeAccent.withAlpha(0.35f));
+        g.fillEllipse(ledX - 3.8f, ledY - 3.8f, 7.6f, 7.6f);
+        g.setColour(routeAccent);
+        g.fillEllipse(ledX - 2.0f, ledY - 2.0f, 4.0f, 4.0f);
+    }
+    else
+    {
+        g.setColour(AnatomyColors::textDim.withAlpha(0.35f));
+        g.drawEllipse(ledX - 2.0f, ledY - 2.0f, 4.0f, 4.0f, 0.9f);
+    }
 
-    // ドラッグハンドルアイコン (≡)
-    g.setColour(AnatomyColors::textDim);
-    const float hx = bounds.getWidth() - 22.0f;
-    for (int i = 0; i < 3; ++i)
-        g.fillRoundedRectangle(hx, 6.0f + (float)i * 3.5f, 12.0f, 1.5f, 0.75f);
+    // スロット番号 (等幅 01..06)
+    g.setColour(selected ? routeAccent.brighter(0.15f)
+                         : (hasFx ? AnatomyColors::text.withAlpha(0.88f) : AnatomyColors::textDim.withAlpha(0.65f)));
+    g.setFont(AnatomyColors::monoFont(9.5f, true));
+    g.drawText("S0" + juce::String(slot + 1), 16, 2, 46, 17, juce::Justification::centredLeft);
+
+    // 6点ローレット・ドラッグハンドル (⋮⋮)
+    g.setColour(AnatomyColors::textDim.withAlpha(hasFx ? 0.72f : 0.35f));
+    const float hx = bounds.getWidth() - 16.0f;
+    for (int col = 0; col < 2; ++col)
+        for (int row = 0; row < 3; ++row)
+            g.fillEllipse(hx + static_cast<float>(col) * 4.2f, 5.5f + static_cast<float>(row) * 3.8f, 1.8f, 1.8f);
 }
 
 void FxSlotCard::syncDynamicIndicators()

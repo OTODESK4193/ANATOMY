@@ -1,6 +1,6 @@
 // ==========================================
 // File: GlowToggle.h
-// LED点灯式トグルボタン（ON時にアクセント色でグロー）
+// 精密ハードウェアLED式トグルスイッチ (動的テーマ色連動対応)
 // ==========================================
 #pragma once
 
@@ -11,52 +11,99 @@
 class GlowToggle : public juce::ToggleButton
 {
 public:
-    GlowToggle(const juce::String& text, juce::Colour accentColour)
-        : juce::ToggleButton(text), accent(accentColour) {}
+    enum class IconKind { LedDot, ZeroCross, SoloBadge, BypassAB };
 
-    void setAccentColour(juce::Colour c) noexcept { accent = c; repaint(); }
+    GlowToggle(const juce::String& text, juce::Colour accentColour, IconKind kind = IconKind::LedDot)
+        : juce::ToggleButton(text), accent(accentColour), iconKind(kind) {}
 
-    void paintButton(juce::Graphics& g, bool highlighted, bool /*down*/) override
+    GlowToggle(const juce::String& text, std::function<juce::Colour()> colourGetter, IconKind kind = IconKind::LedDot)
+        : juce::ToggleButton(text), accentGetter(std::move(colourGetter)), iconKind(kind) {}
+
+    void setAccentColour(juce::Colour c) noexcept { accent = c; accentGetter = nullptr; repaint(); }
+    void setIconKind(IconKind k) noexcept { iconKind = k; repaint(); }
+
+    void paintButton(juce::Graphics& g, bool highlighted, bool down) override
     {
-        const auto r = getLocalBounds().toFloat().reduced(1.0f);
+        const auto r = getLocalBounds().toFloat().reduced(0.5f);
         const bool on = getToggleState();
+        const juce::Colour col = accentGetter ? accentGetter() : accent;
+        constexpr float rad = 3.5f;
 
-        // 背景
-        g.setColour(on ? accent.withAlpha(0.20f)
-                       : (highlighted ? AnatomyColors::knobTrack.brighter(0.15f) : AnatomyColors::knobTrack));
-        g.fillRoundedRectangle(r, 4.0f);
+        // ハードウェア微細グラデ背景
+        juce::Colour topCol = on ? col.withAlpha(highlighted ? 0.30f : 0.22f)
+                                 : AnatomyColors::knobTrack.brighter(down ? 0.20f : (highlighted ? 0.12f : 0.04f));
+        juce::Colour btmCol = on ? col.withAlpha(0.11f)
+                                 : AnatomyColors::knobTrack.darker(0.18f);
 
-        // 枠
-        g.setColour(on ? accent.withAlpha(0.9f) : AnatomyColors::panelLine);
-        g.drawRoundedRectangle(r, 4.0f, on ? 1.5f : 1.0f);
+        juce::ColourGradient bgGrad(topCol, r.getX(), r.getY(), btmCol, r.getX(), r.getBottom(), false);
+        g.setGradientFill(bgGrad);
+        g.fillRoundedRectangle(r, rad);
 
-        // LEDインジケーター
-        const float ledX = r.getX() + 9.0f;
-        const float ledY = r.getCentreY();
-        if (on)
+        // 上端 1px ハイライト
+        g.setColour(juce::Colours::white.withAlpha(on ? 0.14f : (highlighted ? 0.10f : 0.05f)));
+        g.drawHorizontalLine(static_cast<int>(r.getY()) + 1, r.getX() + rad, r.getRight() - rad);
+
+        // 外枠
+        g.setColour(on ? col.withAlpha(0.88f) : (highlighted ? col.withAlpha(0.42f) : AnatomyColors::panelLine));
+        g.drawRoundedRectangle(r, rad, on ? 1.15f : 1.0f);
+
+        // 左アイコン / LED インジケーター
+        const float cx = r.getX() + 9.0f;
+        const float cy = r.getCentreY();
+        if (iconKind == IconKind::ZeroCross)
         {
-            g.setColour(accent.withAlpha(0.40f)); // グロー
-            g.fillEllipse(ledX - 5.5f, ledY - 5.5f, 11.0f, 11.0f);
+            // ゼロクロス照準記号 (⌖)
+            const juce::Colour ic = on ? col : AnatomyColors::textDim.withAlpha(0.60f);
+            g.setColour(ic);
+            g.drawEllipse(cx - 3.3f, cy - 3.3f, 6.6f, 6.6f, 1.1f);
+            g.drawLine(cx - 5.2f, cy, cx + 5.2f, cy, 1.0f);
+            g.drawLine(cx, cy - 5.2f, cx, cy + 5.2f, 1.0f);
         }
-        g.setColour(on ? accent : AnatomyColors::textDim.withAlpha(0.45f));
-        g.fillEllipse(ledX - 2.8f, ledY - 2.8f, 5.6f, 5.6f);
+        else if (iconKind == IconKind::BypassAB)
+        {
+            // バイパス電源リング
+            const juce::Colour ic = on ? col : AnatomyColors::textDim.withAlpha(0.60f);
+            g.setColour(ic);
+            juce::Path arc;
+            arc.addCentredArc(cx, cy, 3.6f, 3.6f, 0.0f, 0.55f, juce::MathConstants<float>::twoPi - 0.55f, true);
+            g.strokePath(arc, juce::PathStrokeType(1.2f));
+            g.drawLine(cx, cy - 4.4f, cx, cy - 0.5f, 1.2f);
+        }
+        else
+        {
+            if (on)
+            {
+                g.setColour(col.withAlpha(0.36f));
+                g.fillEllipse(cx - 5.0f, cy - 5.0f, 10.0f, 10.0f);
+                g.setColour(col);
+                g.fillEllipse(cx - 2.3f, cy - 2.3f, 4.6f, 4.6f);
+            }
+            else
+            {
+                g.setColour(AnatomyColors::textDim.withAlpha(0.45f));
+                g.drawEllipse(cx - 2.3f, cy - 2.3f, 4.6f, 4.6f, 1.0f);
+            }
+        }
 
         // テキスト
-        g.setColour(on ? AnatomyColors::text : AnatomyColors::textDim);
-        g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
-        g.drawText(getButtonText(), (int)ledX + 7, 0, getWidth() - (int)ledX - 9, getHeight(),
-                   juce::Justification::centredLeft);
+        g.setColour(on ? AnatomyColors::text : AnatomyColors::textDim.brighter(highlighted ? 0.25f : 0.0f));
+        const float fontSize = (getWidth() < 46) ? 8.8f : 9.4f;
+        g.setFont(AnatomyColors::monoFont(fontSize, true));
+        const int textX = static_cast<int>(cx) + 6;
+        g.drawFittedText(getButtonText(),
+                         juce::Rectangle<int>(textX, 0, std::max(8, getWidth() - textX - 3), getHeight()),
+                         juce::Justification::centredLeft, 1, 0.85f);
     }
 
 private:
-    juce::Colour accent;
+    juce::Colour accent { 0xff2ef2d6 };
+    std::function<juce::Colour()> accentGetter;
+    IconKind iconKind = IconKind::LedDot;
 };
 
 /**
- * PitchModeToggle (V1.3.7)
+ * PitchModeToggle (V1.3.7+)
  * 各レーン (Transient / Tonal / Layer) の RESAMPLE <-> STRETCH (Signalsmith Stretch) 切替ピル。
- * false (0) = RESAMPLE (遅延0・速度連動リサンプリング)
- * true  (1) = STRETCH  (Signalsmith Stretch 時間維持ピッチシフト)
  */
 class PitchModeToggle final : public juce::ToggleButton
 {
@@ -67,19 +114,27 @@ public:
         setTooltip("Pitch Mode: RESAMPLE (0-latency, punchy speed shift) / STRETCH (Signalsmith Stretch, preserves length)");
     }
 
-    void paintButton(juce::Graphics& g, bool highlighted, bool /*down*/) override
+    void paintButton(juce::Graphics& g, bool highlighted, bool down) override
     {
-        const auto r = getLocalBounds().toFloat().reduced(0.75f);
+        const auto r = getLocalBounds().toFloat().reduced(0.5f);
         const bool isStretch = getToggleState();
         const juce::Colour accent = getAccent ? getAccent() : AnatomyColors::mint;
+        constexpr float rad = 3.5f;
 
-        g.setColour(isStretch
+        juce::Colour topCol = isStretch
             ? accent.withAlpha(highlighted ? 0.30f : 0.22f)
-            : (highlighted ? AnatomyColors::knobTrack.brighter(0.18f) : AnatomyColors::knobTrack));
-        g.fillRoundedRectangle(r, 4.0f);
+            : AnatomyColors::knobTrack.brighter(down ? 0.18f : (highlighted ? 0.12f : 0.04f));
+        juce::Colour btmCol = isStretch ? accent.withAlpha(0.10f) : AnatomyColors::knobTrack.darker(0.18f);
 
-        g.setColour(isStretch ? accent.withAlpha(0.90f) : AnatomyColors::panelLine.brighter(0.15f));
-        g.drawRoundedRectangle(r, 4.0f, isStretch ? 1.3f : 1.0f);
+        juce::ColourGradient bgGrad(topCol, r.getX(), r.getY(), btmCol, r.getX(), r.getBottom(), false);
+        g.setGradientFill(bgGrad);
+        g.fillRoundedRectangle(r, rad);
+
+        g.setColour(juce::Colours::white.withAlpha(isStretch ? 0.14f : 0.05f));
+        g.drawHorizontalLine(static_cast<int>(r.getY()) + 1, r.getX() + rad, r.getRight() - rad);
+
+        g.setColour(isStretch ? accent.withAlpha(0.90f) : (highlighted ? accent.withAlpha(0.45f) : AnatomyColors::panelLine));
+        g.drawRoundedRectangle(r, rad, isStretch ? 1.15f : 1.0f);
 
         const float ledX = r.getX() + 7.5f;
         const float ledY = r.getCentreY();
@@ -88,23 +143,24 @@ public:
             g.setColour(accent.withAlpha(0.38f));
             g.fillEllipse(ledX - 4.5f, ledY - 4.5f, 9.0f, 9.0f);
             g.setColour(accent);
-            g.fillEllipse(ledX - 2.3f, ledY - 2.3f, 4.6f, 4.6f);
+            g.fillEllipse(ledX - 2.2f, ledY - 2.2f, 4.4f, 4.4f);
         }
         else
         {
             g.setColour(AnatomyColors::textDim.withAlpha(0.55f));
-            g.drawEllipse(ledX - 2.3f, ledY - 2.3f, 4.6f, 4.6f, 1.1f);
+            g.drawEllipse(ledX - 2.2f, ledY - 2.2f, 4.4f, 4.4f, 1.0f);
         }
 
         const bool wide = (getWidth() >= 64);
         const juce::String label = isStretch ? (wide ? "STRETCH" : "STRC")
                                              : (wide ? "RESAMPLE" : "RSMP");
 
-        g.setColour(isStretch ? accent : AnatomyColors::text.withAlpha(0.88f));
-        g.setFont(juce::Font(juce::FontOptions(wide ? 8.8f : 9.0f, juce::Font::bold)));
+        g.setColour(isStretch ? accent.brighter(0.15f) : AnatomyColors::text.withAlpha(0.88f));
+        g.setFont(AnatomyColors::monoFont(wide ? 8.6f : 8.8f, true));
         const int textX = static_cast<int>(ledX) + 5;
-        g.drawText(label, textX, 0, getWidth() - textX - 2, getHeight(),
-                   juce::Justification::centred, false);
+        g.drawFittedText(label,
+                         juce::Rectangle<int>(textX, 0, std::max(8, getWidth() - textX - 2), getHeight()),
+                         juce::Justification::centred, 1, 0.85f);
     }
 
 private:

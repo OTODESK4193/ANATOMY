@@ -1,6 +1,11 @@
 // ==========================================
 // File: WaveformComponent.h
-// 高精度波形描画・PicoSampler式スムーズドラッグ・ゼロクロススナップ・選択枠線
+// 精密オシロスコープ波形ビュー
+// - HiDPI 物理ピクセル解像度キャッシュ
+// - ステレオ L/R 統合 3 層レンダリング (Peak 外殻 + RMS コア + 1px 輪郭)
+// - 動的タイムルーラー (ms) & dB グリッド
+// - 極限ズーム Catmull-Rom スプライン補間 & サンプルドット
+// - 精密ドラッグ HUD & リアルタイム・プレイヘッドレーザー
 // ==========================================
 #pragma once
 
@@ -29,6 +34,8 @@ public:
     void setLaneProperties(AnatomyAudioProcessor& processor, int laneIndex) noexcept;
     void setSnapEnabled(bool enabled) noexcept { snapEnabled = enabled; repaint(); }
     void setSelected(bool selected) noexcept { isSelected = selected; repaint(); }
+    void setPlayheadMs(float ms) noexcept;
+    void invalidateCache() noexcept { needsWaveformCacheUpdate = true; repaint(); }
 
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDoubleClick(const juce::MouseEvent& e) override;
@@ -36,6 +43,7 @@ public:
     void mouseUp(const juce::MouseEvent& e) override;
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
     void mouseMove(const juce::MouseEvent& e) override;
+    void mouseExit(const juce::MouseEvent& e) override;
 
     void autoFitToContent();
 
@@ -48,28 +56,40 @@ private:
     float findZeroCrossingMs(float targetMs, float magnetPixels = 14.0f) const noexcept;
     void synchronizeToTargetSliders(float startMs, float endMs, bool notifyProcessor = true);
     void updateFadeToProcessor(bool triggerOfflineRender = true);
+    juce::Colour getLaneAccentColour() const noexcept;
 
     mutable juce::CriticalSection renderLock;
     juce::AudioBuffer<float> internalBuffer;
     std::vector<float> componentRatios;
 
-    // 高速オフスクリーン波形キャッシュ（ドラッグ時のCPU走査負荷を完全排除）
+    // HiDPI 物理ピクセル解像度オフスクリーンキャッシュ
     juce::Image cachedWaveformImage;
+    float cachedScaleFactor = 1.0f;
     bool needsWaveformCacheUpdate = true;
-    void renderWaveformCache();
+    void renderWaveformCache(float scaleFactor);
+
+    // 事前計算済みオーディオ統計 (UI毎フレーム走査ゼロ)
+    float cachedPeakLinear = 0.0f;
+    float cachedPeakDbfs   = -100.0f;
 
     AnatomyAudioProcessor* processor = nullptr;
-    int laneIndex = 0; // 0: FullMix, 1: Transient, 2: Tonal
+    int laneIndex = 0; // 0: FullMix, 1: Transient, 2: Tonal, 3: Layer
     bool isSelected = false;
 
     float startOffsetMs = 0.0f;
     float endOffsetMs = 0.0f;
     double sampleRate = 44100.0;
 
+    // リアルタイム・プレイヘッド (ms, < 0 で非表示)
+    float playheadMs = -1.0f;
+
+    // ホバークロスヘア位置
+    float hoverMouseX = -1.0f;
+
     // フェードパラメータ
     float fadeInMs = 0.0f;
     float fadeOutMs = 0.0f;
-    float fadeInTension = 0.0f;  // -1.0 .. +1.0 (上: 急峻, 下: なだらか)
+    float fadeInTension = 0.0f;  // -1.0 .. +1.0
     float fadeOutTension = 0.0f; // -1.0 .. +1.0
 
     // スナップ設定
@@ -77,7 +97,7 @@ private:
 
     // 極限ズーム ＆ スクロール
     float zoomLevel = 1.0f;
-    float viewOffsetMs = 0.0f; // 画面左端のミリ秒
+    float viewOffsetMs = 0.0f;
     static constexpr float zoomMin = 1.0f;
     static constexpr float zoomMax = 1024.0f;
 

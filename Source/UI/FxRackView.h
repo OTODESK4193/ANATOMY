@@ -9,6 +9,7 @@
 #include "../PluginProcessor.h"
 #include "FxSlotCard.h"
 #include "AllPassUiHelpers.h"
+#include "FxVisualizers.h"
 #include "ValueKnob.h"
 #include "ColorPalette.h"
 #include <array>
@@ -31,6 +32,7 @@ public:
     void updateAllCardStates();
     void synchronizeDetailsFromParameters();
     void resetAllSlotsToDefault();
+    void updateThemeColors();
 
     std::function<void(TargetRoute)> onRouteTabChanged;
 
@@ -97,6 +99,7 @@ private:
     juce::TextButton apClipBtn{ "SAFETY CLIP" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> apClipAttachment;
     GroupDelayView apGroupDelayView;
+    FxMeterDisplay fxMeterDisplay;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FxRackView)
 };

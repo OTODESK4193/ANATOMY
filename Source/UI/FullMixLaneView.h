@@ -1,7 +1,6 @@
 // ==========================================
 // File: FullMixLaneView.h
-// ANATOMY 2段目 左側: FullMix レーンビュー (幅50%)
-// [EXPORT] [BEFORE] [SNAP] ヘッダー統合版
+// ANATOMY 2段目 左側: CH.01 FULLMIX レーンビュー (Precision Acoustic Lab)
 // ==========================================
 #pragma once
 
@@ -23,13 +22,12 @@ public:
     {
         formatManager.registerBasicFormats();
 
-        // 波形設定
         waveform.setLaneProperties(p, 0);
         waveform.onFocusClicked = [this] { if (onSelectLane) onSelectLane(); };
         addAndMakeVisible(waveform);
 
-        // BEFORE トグルボタン
         beforeToggle.setToggleState(false, juce::dontSendNotification);
+        beforeToggle.setTooltip("A/B Bypass: listen to unprocessed original source");
         beforeToggle.onClick = [this] {
             processor.beforeAfterBypasser.setBeforeStatus(beforeToggle.getToggleState());
             processor.offlineMixRenderer.triggerRender();
@@ -38,14 +36,13 @@ public:
         };
         addAndMakeVisible(beforeToggle);
 
-        // D&D対応 EXPORT ボタン
         exportBtn.setFileGenerator([this] {
             return processor.createTemporaryWavForExport(0);
         });
         addAndMakeVisible(exportBtn);
 
-        // SNAP ボタン (ゼロクロス吸着 ON/OFF)
         snapToggle.setToggleState(true, juce::dontSendNotification);
+        snapToggle.setTooltip("Zero-Crossing magnetic snap for Start/End markers (Hold Shift to override)");
         snapToggle.onClick = [this] {
             waveform.setSnapEnabled(snapToggle.getToggleState());
         };
@@ -57,6 +54,9 @@ public:
     void setWaveBuffer(const juce::AudioBuffer<float>& buf) { waveform.setBuffer(buf); }
     void setWaveRatioData(const std::vector<float>& ratios) { waveform.setRatioData(ratios); }
     void setWaveOffsets(float s, float e, double sr) { waveform.setOffsets(s, e, sr); }
+    void setPlayheadMs(float ms) noexcept { waveform.setPlayheadMs(ms); }
+    void invalidateWaveformCache() noexcept { waveform.invalidateCache(); }
+    void updateThemeColors() { waveform.invalidateCache(); repaint(); }
 
     void setSelected(bool selected)
     {
@@ -79,20 +79,34 @@ public:
 
     void paint(juce::Graphics& g) override
     {
-        auto bounds = getLocalBounds().toFloat();
+        const auto bounds = getLocalBounds().toFloat();
+        AnatomyDraw::drawChassisPanel(g, bounds, AnatomyColors::accentFull, isSelected, 6.0f);
 
-        // パネル背景
-        g.setColour(AnatomyColors::panel);
-        g.fillRoundedRectangle(bounds, 8.0f);
+        // CH.01 FULLMIX タグ
+        AnatomyDraw::drawChannelTag(g, 10, 5, "CH.01", "FULLMIX", AnatomyColors::accentFull, isSelected);
 
-        // アクセント枠線
-        g.setColour(isSelected ? AnatomyColors::accentFull.withAlpha(0.85f) : AnatomyColors::panelLine);
-        g.drawRoundedRectangle(bounds.reduced(0.5f), 8.0f, isSelected ? 1.5f : 1.0f);
+        // 3色凡例マイクロインジケータ (幅に余裕がある時)
+        if (getWidth() >= 470 && !beforeToggle.getToggleState())
+        {
+            auto drawDot = [&](int lx, juce::Colour col, const juce::String& lbl) {
+                g.setColour(col);
+                g.fillEllipse(static_cast<float>(lx), 12.5f, 5.0f, 5.0f);
+                g.setFont(AnatomyColors::monoFont(8.0f, false));
+                g.setColour(AnatomyColors::textDim.withAlpha(0.80f));
+                g.drawText(lbl, lx + 7, 6, 30, 18, juce::Justification::centredLeft, false);
+            };
+            drawDot(144, AnatomyColors::accentTransient, "TRN");
+            drawDot(180, AnatomyColors::peach,           "LYR");
+            drawDot(216, AnatomyColors::accentTonal,     "TON");
+        }
 
-        // ヘッダー部
-        g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
-        g.setColour(AnatomyColors::accentFull);
-        g.drawText("FULLMIX", 12, 6, 120, 20, juce::Justification::centredLeft);
+        // ヘッダーボタングループ間の微細仕切り線
+        const int sepX = exportBtn.getRight() + 4;
+        if (sepX > 200 && sepX < beforeToggle.getX())
+        {
+            g.setColour(AnatomyColors::panelLine);
+            g.fillRect(sepX, 8, 1, 15);
+        }
 
         // ヘッダー下仕切り線
         g.setColour(AnatomyColors::panelLine);
@@ -101,16 +115,13 @@ public:
 
     void resized() override
     {
-        // ヘッダーボタン: 右上 [EXPORT 50] [BEFORE 64] [SNAP 56]
-        int gap = 4;
         int bx = getWidth() - 8;
 
-        bx -= 56; snapToggle.setBounds(bx, 5, 56, 21);
-        bx -= (gap + 64); beforeToggle.setBounds(bx, 5, 64, 21);
-        bx -= (gap + 50); exportBtn.setBounds(bx, 5, 50, 21);
+        bx -= 54; snapToggle.setBounds(bx, 5, 54, 21);
+        bx -= (3 + 66); beforeToggle.setBounds(bx, 5, 66, 21);
+        bx -= (9 + 64); exportBtn.setBounds(bx, 5, 64, 21);
 
-        // 波形エリア (全体幅)
-        waveform.setBounds(10, 36, getWidth() - 20, getHeight() - 44);
+        waveform.setBounds(10, 35, getWidth() - 20, getHeight() - 43);
     }
 
     void mouseDown(const juce::MouseEvent&) override
@@ -118,7 +129,6 @@ public:
         if (onSelectLane) onSelectLane();
     }
 
-    // --- FileDragAndDropTarget ---
     bool isInterestedInFileDrag(const juce::StringArray& files) override
     {
         if (files.size() != 1) return false;
@@ -142,9 +152,9 @@ private:
     AnatomyAudioProcessor& processor;
     juce::AudioFormatManager formatManager;
 
-    DragExportButton exportBtn{ "EXPORT", AnatomyColors::accentFull };
-    GlowToggle beforeToggle{ "BEFORE", AnatomyColors::accentFull };
-    GlowToggle snapToggle{ "SNAP", AnatomyColors::mint };
+    DragExportButton exportBtn{ "EXPORT", [] { return AnatomyColors::accentFull; } };
+    GlowToggle beforeToggle{ "BEFORE", [] { return AnatomyColors::accentFull; }, GlowToggle::IconKind::BypassAB };
+    GlowToggle snapToggle{ "SNAP", [] { return AnatomyColors::mint; }, GlowToggle::IconKind::ZeroCross };
 
     bool isSelected = false;
 

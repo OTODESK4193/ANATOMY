@@ -113,6 +113,26 @@ public:
 
     bool isPitchBaking() const noexcept { return pitchBakingActive.load(std::memory_order_acquire); }
 
+    // --- リアルタイム UI テレメトリ (DSP 無変更・lock-free 読み取り専用) ---
+    struct LiveTelemetry
+    {
+        float peakL = 0.0f;
+        float peakR = 0.0f;
+        float playheadMs[4] = { -1.0f, -1.0f, -1.0f, -1.0f }; // 0:FullMix, 1:Trans, 2:Tonal, 3:Layer
+        bool  voiceActive = false;
+    };
+
+    LiveTelemetry consumeLiveTelemetry() noexcept
+    {
+        LiveTelemetry t;
+        t.peakL = meterPeakL.exchange(0.0f, std::memory_order_relaxed);
+        t.peakR = meterPeakR.exchange(0.0f, std::memory_order_relaxed);
+        for (int i = 0; i < 4; ++i)
+            t.playheadMs[i] = livePlayheadMs[i].load(std::memory_order_relaxed);
+        t.voiceActive = liveVoiceActive.load(std::memory_order_relaxed);
+        return t;
+    }
+
     int getSoloMode() const { return currentSoloMode.load(std::memory_order_acquire); }
     void setSoloMode(int mode);
 
@@ -445,6 +465,15 @@ private:
     juce::File lastScannedDir;
     juce::Array<juce::File> cachedFolderFiles;
     juce::int64 lastScanTimeMs = 0;
+
+    // --- UI メーター & プレイヘッド用ロックフリーテレメトリ (DSP 非干渉) ---
+    void updateLiveTelemetryRT(const juce::AudioBuffer<float>& outBuf,
+                               double fileSr, bool isBefore,
+                               float transScale, float tonalScale, float layerScale) noexcept;
+    std::atomic<float> meterPeakL{ 0.0f };
+    std::atomic<float> meterPeakR{ 0.0f };
+    std::atomic<float> livePlayheadMs[4] { { -1.0f }, { -1.0f }, { -1.0f }, { -1.0f } };
+    std::atomic<bool>  liveVoiceActive{ false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AnatomyAudioProcessor)
 };

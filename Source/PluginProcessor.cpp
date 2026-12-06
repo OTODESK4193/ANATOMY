@@ -993,6 +993,7 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
                 outR[sample] = transR[sample] + tonalR[sample];
         }
         auditionPlayer.processAndMix(buffer);
+        updateLiveTelemetryRT(buffer, fileSampleRate, true, transScale, tonalScale, layerScale);
         return;
     }
 
@@ -1090,6 +1091,68 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
 
     // スマートブラウザの試聴音声を最下流へ加算（エクスポート録音には混入させない）
     auditionPlayer.processAndMix(buffer);
+    updateLiveTelemetryRT(buffer, fileSampleRate, false, transScale, tonalScale, layerScale);
+}
+
+void AnatomyAudioProcessor::updateLiveTelemetryRT(const juce::AudioBuffer<float>& outBuf,
+                                                  double fileSr, bool isBefore,
+                                                  float transScale, float tonalScale, float layerScale) noexcept
+{
+    const int nCh = outBuf.getNumChannels();
+    const int nSmp = outBuf.getNumSamples();
+    float pkL = 0.0f, pkR = 0.0f;
+    if (nCh > 0 && nSmp > 0)
+    {
+        const float* pL = outBuf.getReadPointer(0);
+        const float* pR = (nCh > 1) ? outBuf.getReadPointer(1) : pL;
+        for (int i = 0; i < nSmp; ++i)
+        {
+            const float al = std::abs(pL[i]);
+            const float ar = std::abs(pR[i]);
+            if (al > pkL) pkL = al;
+            if (ar > pkR) pkR = ar;
+        }
+    }
+
+    auto atomicMaxStore = [](std::atomic<float>& dst, float v) noexcept {
+        float cur = dst.load(std::memory_order_relaxed);
+        while (v > cur && !dst.compare_exchange_weak(cur, v, std::memory_order_relaxed)) {}
+    };
+    atomicMaxStore(meterPeakL, pkL);
+    atomicMaxStore(meterPeakR, pkR);
+
+    if (activeVoice.isActive && fileSr > 0.0)
+    {
+        const double msPerSmp = 1000.0 / fileSr;
+        const auto* sd = activeVoice.sampleData;
+        const float effTransScale = (!isBefore && sd != nullptr && !sd->isTransPitchBaked()) ? transScale : 1.0f;
+        const float effTonalScale = (!isBefore && sd != nullptr && !sd->isTonalPitchBaked()) ? tonalScale : 1.0f;
+        const float effLayerScale = (!isBefore && sd != nullptr && !sd->isLayerPitchBaked()) ? layerScale : 1.0f;
+
+        const float fullMs = static_cast<float>(std::max(0.0, activeVoice.clickReadIndex * msPerSmp));
+        const float trMs   = transStartOffsetMs.load(std::memory_order_relaxed)
+                           + static_cast<float>(std::max(0.0, activeVoice.clickReadIndex * static_cast<double>(effTransScale) * msPerSmp));
+        const float toMs   = (activeVoice.sustainReadIndex >= 0.0)
+                           ? (tonalStartOffsetMs.load(std::memory_order_relaxed)
+                              + static_cast<float>(activeVoice.sustainReadIndex * static_cast<double>(effTonalScale) * msPerSmp))
+                           : -1.0f;
+        const float lyMs   = (activeVoice.layerReadIndex >= 0.0 && sd != nullptr && sd->getLayerBuffer().getNumSamples() > 0)
+                           ? (layerStartOffsetMs.load(std::memory_order_relaxed)
+                              + static_cast<float>(activeVoice.layerReadIndex * static_cast<double>(effLayerScale) * msPerSmp))
+                           : -1.0f;
+
+        livePlayheadMs[0].store(fullMs, std::memory_order_relaxed);
+        livePlayheadMs[1].store(trMs,   std::memory_order_relaxed);
+        livePlayheadMs[2].store(toMs,   std::memory_order_relaxed);
+        livePlayheadMs[3].store(lyMs,   std::memory_order_relaxed);
+        liveVoiceActive.store(true, std::memory_order_relaxed);
+    }
+    else
+    {
+        for (int i = 0; i < 4; ++i)
+            livePlayheadMs[i].store(-1.0f, std::memory_order_relaxed);
+        liveVoiceActive.store(false, std::memory_order_relaxed);
+    }
 }
 
 void AnatomyAudioProcessor::generateVoiceSample(VoiceState& voice,

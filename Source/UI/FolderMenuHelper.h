@@ -29,37 +29,39 @@ public:
     void paintButton(juce::Graphics& g, bool highlighted, bool down) override
     {
         const auto r = getLocalBounds().toFloat().reduced(0.5f);
-        auto bg = AnatomyColors::knobTrack;
-        if (down) bg = bg.brighter(0.25f);
-        else if (highlighted) bg = bg.brighter(0.14f);
+        const juce::Colour col = getAccent ? getAccent() : AnatomyColors::text;
+        constexpr float rad = 3.5f;
 
-        g.setColour(bg);
-        g.fillRoundedRectangle(r, 4.0f);
-        g.setColour(AnatomyColors::panelLine);
-        g.drawRoundedRectangle(r, 4.0f, 1.0f);
+        juce::Colour topCol = AnatomyColors::knobTrack.brighter(down ? 0.22f : (highlighted ? 0.14f : 0.05f));
+        juce::Colour btmCol = AnatomyColors::knobTrack.darker(0.18f);
+        juce::ColourGradient grad(topCol, r.getX(), r.getY(), btmCol, r.getX(), r.getBottom(), false);
+        g.setGradientFill(grad);
+        g.fillRoundedRectangle(r, rad);
+
+        g.setColour(juce::Colours::white.withAlpha(highlighted ? 0.12f : 0.05f));
+        g.drawHorizontalLine(static_cast<int>(r.getY()) + 1, r.getX() + rad, r.getRight() - rad);
+
+        g.setColour(highlighted ? col.withAlpha(0.65f) : AnatomyColors::panelLine);
+        g.drawRoundedRectangle(r, rad, 1.0f);
 
         const float cx = r.getCentreX();
         const float cy = r.getCentreY();
-        const float halfW = 3.6f;
-        const float halfH = 4.2f;
-
-        juce::Path tri;
+        juce::Path chevron;
         if (isRight)
         {
-            tri.addTriangle(cx - halfW + 0.5f, cy - halfH,
-                            cx - halfW + 0.5f, cy + halfH,
-                            cx + halfW + 0.5f, cy);
+            chevron.startNewSubPath(cx - 2.0f, cy - 3.6f);
+            chevron.lineTo(cx + 2.4f, cy);
+            chevron.lineTo(cx - 2.0f, cy + 3.6f);
         }
         else
         {
-            tri.addTriangle(cx + halfW - 0.5f, cy - halfH,
-                            cx + halfW - 0.5f, cy + halfH,
-                            cx - halfW - 0.5f, cy);
+            chevron.startNewSubPath(cx + 2.0f, cy - 3.6f);
+            chevron.lineTo(cx - 2.4f, cy);
+            chevron.lineTo(cx + 2.0f, cy + 3.6f);
         }
 
-        const juce::Colour col = getAccent ? getAccent() : AnatomyColors::text;
-        g.setColour(highlighted ? col.brighter(0.2f) : col);
-        g.fillPath(tri);
+        g.setColour(highlighted ? col.brighter(0.25f) : col);
+        g.strokePath(chevron, juce::PathStrokeType(1.5f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
     }
 
 private:
@@ -69,7 +71,7 @@ private:
 
 /**
  * RandomSampleButton
- * 左クリック: 登録フォルダ＋タグ連動ランダムサンプル抽選
+ * 左クリック: 登録フォルダ＋タグ連動ランダムサンプル抽選 (シャープなダイスアイコン描画)
  * 右クリック (または Shift+左クリック): 直前のランダムサンプルへ戻す (Undo)
  */
 class RandomSampleButton final : public juce::TextButton
@@ -79,6 +81,48 @@ public:
         : juce::TextButton(text)
     {
         setTooltip("Random sample from shared library (Right-click: Previous)");
+    }
+
+    void setAccentGetter(std::function<juce::Colour()> getter) { getAccent = std::move(getter); }
+
+    void paintButton(juce::Graphics& g, bool highlighted, bool down) override
+    {
+        const auto r = getLocalBounds().toFloat().reduced(0.5f);
+        const juce::Colour col = getAccent ? getAccent() : findColour(juce::TextButton::textColourOffId);
+        constexpr float rad = 3.5f;
+
+        juce::Colour topCol = AnatomyColors::knobTrack.brighter(down ? 0.22f : (highlighted ? 0.14f : 0.05f));
+        juce::Colour btmCol = AnatomyColors::knobTrack.darker(0.18f);
+        juce::ColourGradient grad(topCol, r.getX(), r.getY(), btmCol, r.getX(), r.getBottom(), false);
+        g.setGradientFill(grad);
+        g.fillRoundedRectangle(r, rad);
+
+        g.setColour(juce::Colours::white.withAlpha(highlighted ? 0.12f : 0.05f));
+        g.drawHorizontalLine(static_cast<int>(r.getY()) + 1, r.getX() + rad, r.getRight() - rad);
+
+        g.setColour(highlighted ? col.withAlpha(0.70f) : AnatomyColors::panelLine);
+        g.drawRoundedRectangle(r, rad, 1.0f);
+
+        // ダイス (5の目) ベクターアイコン
+        const float cx = (getWidth() >= 38) ? (r.getX() + 9.0f) : r.getCentreX();
+        const float cy = r.getCentreY();
+        const juce::Colour fg = highlighted ? col.brighter(0.22f) : col;
+        g.setColour(fg);
+        g.drawRoundedRectangle(cx - 4.5f, cy - 4.5f, 9.0f, 9.0f, 1.8f, 1.15f);
+        const float d = 2.1f;
+        g.fillEllipse(cx - 0.8f, cy - 0.8f, 1.6f, 1.6f);
+        g.fillEllipse(cx - d - 0.7f, cy - d - 0.7f, 1.4f, 1.4f);
+        g.fillEllipse(cx + d - 0.7f, cy - d - 0.7f, 1.4f, 1.4f);
+        g.fillEllipse(cx - d - 0.7f, cy + d - 0.7f, 1.4f, 1.4f);
+        g.fillEllipse(cx + d - 0.7f, cy + d - 0.7f, 1.4f, 1.4f);
+
+        if (getWidth() >= 38)
+        {
+            g.setFont(AnatomyColors::monoFont(8.5f, true));
+            g.drawFittedText("RND",
+                             juce::Rectangle<int>(static_cast<int>(cx) + 6, 0, getWidth() - static_cast<int>(cx) - 8, getHeight()),
+                             juce::Justification::centredLeft, 1, 0.85f);
+        }
     }
 
     void mouseUp(const juce::MouseEvent& e) override
@@ -93,6 +137,8 @@ public:
     }
 
     std::function<void()> onRightClick;
+private:
+    std::function<juce::Colour()> getAccent;
 };
 
 namespace FolderMenuHelper

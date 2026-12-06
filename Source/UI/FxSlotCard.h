@@ -33,6 +33,7 @@ public:
     void setTargetRoute(TargetRoute r);
     void updateFromRoute();
     void syncDynamicIndicators();
+    void updateThemeColors();
 
     int getEffectType() const { return typeBox.getSelectedId() - 2; }
     void setEffectType(int fxType);

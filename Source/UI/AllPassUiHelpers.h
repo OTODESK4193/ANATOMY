@@ -115,47 +115,47 @@ public:
         if (area.getWidth() < 20.0f || area.getHeight() < 20.0f)
             return;
 
-        // 背景パネル
-        g.setColour(AnatomyColors::bg.darker(0.18f));
-        g.fillRoundedRectangle(area, 6.0f);
+        AnatomyDraw::drawRecessedWell(g, area, 4.5f);
         g.setColour(AnatomyColors::panelLine);
-        g.drawRoundedRectangle(area.reduced(0.5f), 6.0f, 1.0f);
+        g.drawRoundedRectangle(area.reduced(0.5f), 4.5f, 0.9f);
+        AnatomyDraw::drawCornerReticles(g, area.reduced(3.5f), accent.withAlpha(0.32f), 4.5f);
 
         const auto plot = getPlotRect();
 
         // 対数周波数グリッド (50, 100, 200, 500, 1k, 2k, 5k, 10k)
         static constexpr double kGridFreqs[] = { 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0 };
-        g.setColour(AnatomyColors::panelLine.withAlpha(0.42f));
+        g.setColour(AnatomyColors::grid.withAlpha(0.75f));
         for (double f : kGridFreqs)
         {
             const float gx = freqToX(f, plot);
             g.drawVerticalLine(static_cast<int>(std::round(gx)), plot.getY(), plot.getBottom());
         }
-        // 水平中央グリッド
         g.drawHorizontalLine(static_cast<int>(std::round(plot.getCentreY())), plot.getX(), plot.getRight());
 
         // カットオフ周波数縦マーカー
         const float fcX = freqToX(static_cast<double>(curFreq), plot);
-        g.setColour(accent.withAlpha(0.45f));
+        g.setColour(accent.withAlpha(0.50f));
         g.drawVerticalLine(static_cast<int>(std::round(fcX)), plot.getY(), plot.getBottom());
 
-        // 群遅延カーブ塗りつぶし + ストローク
+        // 群遅延カーブ塗りつぶし + グロー + ストローク
         if (!fillPath.isEmpty())
         {
-            juce::ColourGradient grad(accent.withAlpha(0.32f), 0.0f, plot.getY(),
+            juce::ColourGradient grad(accent.withAlpha(0.30f), 0.0f, plot.getY(),
                                       accent.withAlpha(0.03f), 0.0f, plot.getBottom(), false);
             g.setGradientFill(grad);
             g.fillPath(fillPath);
         }
         if (!curvePath.isEmpty())
         {
-            g.setColour(accent.withAlpha(0.95f));
-            g.strokePath(curvePath, juce::PathStrokeType(1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour(accent.withAlpha(0.24f));
+            g.strokePath(curvePath, juce::PathStrokeType(3.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour(accent.brighter(0.18f));
+            g.strokePath(curvePath, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
 
         // 下部周波数目盛りラベル
-        g.setFont(juce::Font(juce::FontOptions(8.5f)));
-        g.setColour(AnatomyColors::textDim.withAlpha(0.75f));
+        g.setFont(AnatomyColors::monoFont(7.6f, false));
+        g.setColour(AnatomyColors::textDim.withAlpha(0.78f));
         auto drawFreqLbl = [&](double f, const char* txt) {
             const float lx = freqToX(f, plot);
             g.drawText(txt, static_cast<int>(lx) - 16, static_cast<int>(plot.getBottom()) + 1, 32, 11,
@@ -175,21 +175,21 @@ public:
 
         juce::String peakStr;
         if (peakDelayMs >= 1000.0)
-            peakStr = juce::String(peakDelayMs / 1000.0, 2) + " s";
+            peakStr = juce::String(peakDelayMs / 1000.0, 2) + "s";
         else if (peakDelayMs >= 10.0)
-            peakStr = juce::String(peakDelayMs, 1) + " ms";
+            peakStr = juce::String(peakDelayMs, 1) + "ms";
         else
-            peakStr = juce::String(peakDelayMs, 2) + " ms";
+            peakStr = juce::String(peakDelayMs, 2) + "ms";
 
-        g.setFont(juce::Font(juce::FontOptions(9.0f, juce::Font::bold)));
-        g.setColour(AnatomyColors::textDim);
-        g.drawText("GROUP DELAY", static_cast<int>(area.getX()) + 8, static_cast<int>(area.getY()) + 3, 92, 12,
+        g.setFont(AnatomyColors::monoFont(7.8f, true));
+        g.setColour(AnatomyColors::textDim.brighter(0.12f));
+        g.drawText("GROUP DELAY // AP", static_cast<int>(area.getX()) + 7, static_cast<int>(area.getY()) + 2, 112, 12,
                    juce::Justification::centredLeft, false);
 
-        g.setColour(accent);
-        const juce::String stats = juce::String(totalStages) + " STG (" + modeStr + ")  |  PEAK " + peakStr;
-        g.drawText(stats, static_cast<int>(area.getX()) + 100, static_cast<int>(area.getY()) + 3,
-                   static_cast<int>(area.getWidth()) - 108, 12,
+        g.setColour(accent.brighter(0.15f));
+        const juce::String stats = juce::String(totalStages) + "STG(" + modeStr + ") PK " + peakStr;
+        g.drawText(stats, static_cast<int>(area.getX()) + 100, static_cast<int>(area.getY()) + 2,
+                   static_cast<int>(area.getWidth()) - 107, 12,
                    juce::Justification::centredRight, true);
     }
 

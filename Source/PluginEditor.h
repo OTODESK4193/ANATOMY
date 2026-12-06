@@ -1,6 +1,9 @@
 // ==========================================
 // File: PluginEditor.h
-// ANATOMY V1.1.0 (Granular Style Modern Edition)
+// ANATOMY Precision Acoustic Lab Editor
+// - OLED テレメトリバー & 極小ステレオ L/R LED ピークメーター
+// - アスペクト追従リサイズ & ワンクリックスケール切替 (100% / 120% / 135%)
+// - 4 レーンリアルタイムプレイヘッド転送
 // ==========================================
 #pragma once
 
@@ -13,6 +16,7 @@
 #include "UI/ValueKnob.h"
 #include "UI/GlowToggle.h"
 #include "UI/DragExportButton.h"
+#include "UI/FolderMenuHelper.h"
 #include "UI/FullMixLaneView.h"
 #include "UI/TransientLaneView.h"
 #include "UI/TonalLaneView.h"
@@ -40,29 +44,47 @@ public:
 private:
     void timerCallback() override;
     void updateSoloButtonStates();
+    void applyHeaderButtonTheme();
+    void cycleWindowScale();
     void resetAllParameters();
     void initializeAllLanes();
     void confirmThen(const juce::String& title, const juce::String& message, std::function<void()> action);
     void loadAudioFile(const juce::File& file);
     void navigateFullMixSample(bool isNext);
+    void drawStereoLedMeter(juce::Graphics& g, juce::Rectangle<float> bounds) const;
 
     AnatomyAudioProcessor& audioProcessor;
     juce::AudioFormatManager formatManager;
     ArcDialLookAndFeel arcLookAndFeel;
 
     // --- 1段目: ヘッダー ---
-    juce::TextButton initButton       { "INIT" };
-    juce::TextButton loadButton       { "LOAD" };
-    juce::TextButton prevLoadBtn      { juce::CharPointer_UTF8("\xe2\x97\x80") };
-    juce::TextButton nextLoadBtn      { juce::CharPointer_UTF8("\xe2\x96\xb6") };
-    juce::TextButton resetButton      { "RESET" };
+    juce::TextButton initButton  { "INIT" };
+    juce::TextButton loadButton  { "LOAD" };
+    ArrowNavButton prevLoadBtn   { false, [] { return AnatomyColors::text; } };
+    ArrowNavButton nextLoadBtn   { true,  [] { return AnatomyColors::text; } };
+    juce::TextButton resetButton { "RST" };
+    juce::TextButton scaleButton { "100%" };
     juce::ComboBox themeCombo;
     std::unique_ptr<juce::FileChooser> fileChooser;
 
+    int scalePresetIndex = 0; // 0: 100% (1080x800), 1: 120% (1296x960), 2: 135% (1458x1080)
     juce::String hudFile, hudLength, hudSr, hudStatus;
     int lastThemeIndex = 0;
     bool wasProcessing = false;
     uint64_t lastSeenSeparationGen = 0;
+
+    // リアルタイム L/R LED メーター平滑状態 (UI スレッド専用)
+    float meterDispL = 0.0f;
+    float meterDispR = 0.0f;
+    float meterHoldL = 0.0f;
+    float meterHoldR = 0.0f;
+    int   meterHoldFramesL = 0;
+    int   meterHoldFramesR = 0;
+    int   clipLatchFrames  = 0;
+
+    // ヘッダー内メータ領域キャッシュ
+    juce::Rectangle<int> headerOledRect;
+    juce::Rectangle<int> headerMeterRect;
 
     // --- 1.5段目: Separation Engine Bar ---
     SeparationBar separationBar;

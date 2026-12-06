@@ -1,6 +1,6 @@
 // ==========================================
 // File: DragExportButton.h
-// DAW/デスクトップへ安全にD&D可能なエクスポートボタン (callAsync & OLE 完全クラッシュ防止版)
+// DAW/デスクトップへ安全にD&D可能なエクスポートボタン (ベクターアイコン + callAsync OLE安全版)
 // ==========================================
 #pragma once
 
@@ -11,12 +11,16 @@
 class DragExportButton final : public juce::TextButton
 {
 public:
-    DragExportButton(const juce::String& text = "EXPORT", juce::Colour accent = juce::Colours::white)
+    DragExportButton(const juce::String& text = "EXP", juce::Colour accent = juce::Colours::white)
         : juce::TextButton(text), accentColour(accent)
     {
-        setColour(juce::TextButton::buttonColourId, AnatomyColors::knobTrack);
-        setColour(juce::TextButton::textColourOffId, accentColour);
-        setTooltip("Drag & Drop to DAW track or folder");
+        setTooltip("Drag & Drop rendered WAV directly to DAW track or folder");
+    }
+
+    DragExportButton(const juce::String& text, std::function<juce::Colour()> colourGetter)
+        : juce::TextButton(text), accentGetter(std::move(colourGetter))
+    {
+        setTooltip("Drag & Drop rendered WAV directly to DAW track or folder");
     }
 
     void setFileGenerator(std::function<juce::File()> generator)
@@ -27,8 +31,47 @@ public:
     void setAccentColour(juce::Colour c)
     {
         accentColour = c;
-        setColour(juce::TextButton::textColourOffId, accentColour);
+        accentGetter = nullptr;
         repaint();
+    }
+
+    void paintButton(juce::Graphics& g, bool highlighted, bool down) override
+    {
+        const auto r = getLocalBounds().toFloat().reduced(0.5f);
+        const juce::Colour col = accentGetter ? accentGetter() : accentColour;
+        const bool active = dragStarted || down;
+        constexpr float rad = 3.5f;
+
+        juce::Colour topCol = active ? col.withAlpha(0.32f)
+                                     : AnatomyColors::knobTrack.brighter(highlighted ? 0.14f : 0.05f);
+        juce::Colour btmCol = active ? col.withAlpha(0.14f) : AnatomyColors::knobTrack.darker(0.18f);
+
+        juce::ColourGradient grad(topCol, r.getX(), r.getY(), btmCol, r.getX(), r.getBottom(), false);
+        g.setGradientFill(grad);
+        g.fillRoundedRectangle(r, rad);
+
+        g.setColour(juce::Colours::white.withAlpha(highlighted || active ? 0.14f : 0.055f));
+        g.drawHorizontalLine(static_cast<int>(r.getY()) + 1, r.getX() + rad, r.getRight() - rad);
+
+        g.setColour(active ? col : (highlighted ? col.withAlpha(0.75f) : col.withAlpha(0.35f)));
+        g.drawRoundedRectangle(r, rad, 1.0f);
+
+        // 左端ベクター書き出しアイコン (↓ + トレイ)
+        const float ix = r.getX() + 7.5f;
+        const float iy = r.getCentreY();
+        const juce::Colour fg = highlighted || active ? col.brighter(0.20f) : col;
+        g.setColour(fg);
+        g.drawLine(ix, iy - 4.0f, ix, iy + 1.8f, 1.25f);
+        g.drawLine(ix - 2.6f, iy - 0.8f, ix, iy + 2.0f, 1.25f);
+        g.drawLine(ix + 2.6f, iy - 0.8f, ix, iy + 2.0f, 1.25f);
+        g.drawLine(ix - 3.6f, iy + 3.8f, ix + 3.6f, iy + 3.8f, 1.25f);
+
+        // ラベル
+        const int textX = static_cast<int>(ix) + 6;
+        g.setFont(AnatomyColors::monoFont(getWidth() >= 54 ? 9.2f : 8.8f, true));
+        g.drawFittedText(getButtonText(),
+                         juce::Rectangle<int>(textX, 0, std::max(10, getWidth() - textX - 2), getHeight()),
+                         juce::Justification::centredLeft, 1, 0.85f);
     }
 
     void mouseDown(const juce::MouseEvent& e) override
@@ -44,6 +87,7 @@ public:
         if (!dragStarted && e.getDistanceFromDragStart() > 4)
         {
             dragStarted = true;
+            repaint();
             if (getFile)
             {
                 juce::File wav = getFile();
@@ -63,13 +107,17 @@ public:
                             [safeThis]()
                             {
                                 if (safeThis != nullptr)
+                                {
                                     safeThis->dragStarted = false;
+                                    safeThis->repaint();
+                                }
                             });
                     });
                 }
                 else
                 {
                     dragStarted = false;
+                    repaint();
                 }
             }
         }
@@ -79,11 +127,13 @@ public:
     {
         juce::TextButton::mouseUp(e);
         dragStarted = false;
+        repaint();
     }
 
 private:
     std::function<juce::File()> getFile;
     juce::Colour accentColour;
+    std::function<juce::Colour()> accentGetter;
     bool dragStarted = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DragExportButton)

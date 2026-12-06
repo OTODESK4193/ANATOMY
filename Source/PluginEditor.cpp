@@ -1,6 +1,6 @@
 // ==========================================
 // File: PluginEditor.cpp
-// ANATOMY V1.1.0 (Granular Style Modern Edition)
+// ANATOMY Precision Acoustic Lab Edition
 // ==========================================
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
@@ -11,12 +11,22 @@
 
 namespace
 {
-    constexpr int kHeaderH  = 58;
+    constexpr int kBaseW    = 1080;
+    constexpr int kBaseH    = 800;
+    constexpr int kHeaderH  = 56;
     constexpr int kSepBarH  = 70;
-    constexpr int kFullMixH = 136;
+    constexpr int kFullMixH = 138;
     constexpr int kLanesH   = 236;
     constexpr int kFxH      = 268;
-    constexpr int kMargin   = 16;
+    constexpr int kMargin   = 14;
+
+    inline float linearToMeterNorm(float lin) noexcept
+    {
+        if (lin <= 1.0e-5f) return 0.0f;
+        const float db = 20.0f * std::log10(lin);
+        // -48 dBFS .. +3 dBFS -> 0.0 .. 1.0
+        return juce::jlimit(0.0f, 1.0f, (db + 48.0f) / 51.0f);
+    }
 }
 
 AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& p)
@@ -34,16 +44,7 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
     setLookAndFeel(&arcLookAndFeel);
 
     // --- 1段目: ヘッダーボタン ---
-    auto styleHeaderButton = [](juce::TextButton& b, juce::Colour c) {
-        b.setColour(juce::TextButton::buttonColourId, AnatomyColors::knobTrack);
-        b.setColour(juce::TextButton::textColourOffId, c);
-    };
-
-    styleHeaderButton(initButton,  AnatomyColors::rose);
-    styleHeaderButton(loadButton,  AnatomyColors::text);
-    styleHeaderButton(prevLoadBtn, AnatomyColors::text);
-    styleHeaderButton(nextLoadBtn, AnatomyColors::text);
-    styleHeaderButton(resetButton, AnatomyColors::textDim);
+    applyHeaderButtonTheme();
 
     initButton.setTooltip("Clear all lanes and initialize plugin state");
     initButton.onClick = [this]
@@ -54,14 +55,12 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
     };
 
     loadButton.setTooltip("Open Smart Sample Browser for FullMix source");
-    loadButton.onClick = [this]
-    {
-        sampleBrowser.openForLane(0);
-    };
+    loadButton.onClick = [this] { sampleBrowser.openForLane(0); };
 
     prevLoadBtn.onClick = [this] { navigateFullMixSample(false); };
     nextLoadBtn.onClick = [this] { navigateFullMixSample(true); };
 
+    resetButton.setTooltip("Reset all parameters and FX rack to default");
     resetButton.onClick = [this]
     {
         confirmThen("Reset Parameters",
@@ -69,21 +68,33 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
                     [this] { resetAllParameters(); });
     };
 
+    scaleButton.setTooltip("Cycle UI window size (100% / 120% / 135%) or drag bottom-right corner");
+    scaleButton.onClick = [this] { cycleWindowScale(); };
+
     addAndMakeVisible(initButton);
     addAndMakeVisible(loadButton);
     addAndMakeVisible(prevLoadBtn);
     addAndMakeVisible(nextLoadBtn);
     addAndMakeVisible(resetButton);
+    addAndMakeVisible(scaleButton);
 
-    // テーマ選択
+    // テーマ選択 (Index 0 = Lab Carbon + 既存10テーマ)
     themeCombo.addItemList(AnatomyColors::getThemeNames(), 1);
     themeCombo.setSelectedId(1, juce::dontSendNotification);
+    themeCombo.setTooltip("Switch instrument color theme");
     themeCombo.onChange = [this]
     {
         int idx = themeCombo.getSelectedId() - 1;
         AnatomyColors::setTheme(idx);
         lastThemeIndex = idx;
+        arcLookAndFeel.syncThemeColours();
+        applyHeaderButtonTheme();
         separationBar.updateThemeColors();
+        fullMixLane.updateThemeColors();
+        transientLane.updateThemeColors();
+        tonalLane.updateThemeColors();
+        layerLane.updateThemeColors();
+        fxRackView.updateThemeColors();
         repaint();
         for (auto* child : getChildren()) child->repaint();
     };
@@ -93,7 +104,7 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
     addAndMakeVisible(separationBar);
 
     // --- 2段目: FullMix & Layer (50% スプリット) ---
-    fullMixLane.setSelected(true); // 初期選択
+    fullMixLane.setSelected(true);
     fullMixLane.onSelectLane = [this] {
         if (fxRackView.getTargetRoute() == TargetRoute::FullMix) return;
         juce::Component::SafePointer<AnatomyAudioProcessorEditor> safeThis(this);
@@ -107,15 +118,10 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
             safeThis->repaint();
         });
     };
-    fullMixLane.onBeforeChanged = [this] {
-        repaint();
-    };
-    fullMixLane.onFileDropped = [this](const juce::File& file) {
-        loadAudioFile(file);
-    };
+    fullMixLane.onBeforeChanged = [this] { repaint(); };
+    fullMixLane.onFileDropped = [this](const juce::File& file) { loadAudioFile(file); };
     addAndMakeVisible(fullMixLane);
 
-    // LayerLaneView (右半分表示)
     layerLane.onSelectLane = [this] {
         if (fxRackView.getTargetRoute() == TargetRoute::Layer) return;
         juce::Component::SafePointer<AnatomyAudioProcessorEditor> safeThis(this);
@@ -129,16 +135,9 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
             safeThis->repaint();
         });
     };
-    layerLane.onSampleChanged = [this] {
-        audioProcessor.offlineMixRenderer.triggerRender();
-        repaint();
-    };
-    layerLane.onSoloChanged = [this] {
-        updateSoloButtonStates();
-    };
-    layerLane.onBrowseRequested = [this] {
-        sampleBrowser.openForLane(3);
-    };
+    layerLane.onSampleChanged = [this] { audioProcessor.offlineMixRenderer.triggerRender(); repaint(); };
+    layerLane.onSoloChanged = [this] { updateSoloButtonStates(); };
+    layerLane.onBrowseRequested = [this] { sampleBrowser.openForLane(3); };
     layerLane.onFoldersChanged = [this] {
         transientLane.refreshFolderIndicators();
         tonalLane.refreshFolderIndicators();
@@ -160,16 +159,9 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
             safeThis->repaint();
         });
     };
-    transientLane.onSampleChanged = [this] {
-        audioProcessor.offlineMixRenderer.triggerRender();
-        repaint();
-    };
-    transientLane.onSoloChanged = [this] {
-        updateSoloButtonStates();
-    };
-    transientLane.onBrowseRequested = [this] {
-        sampleBrowser.openForLane(1);
-    };
+    transientLane.onSampleChanged = [this] { audioProcessor.offlineMixRenderer.triggerRender(); repaint(); };
+    transientLane.onSoloChanged = [this] { updateSoloButtonStates(); };
+    transientLane.onBrowseRequested = [this] { sampleBrowser.openForLane(1); };
     transientLane.onFoldersChanged = [this] {
         transientLane.refreshFolderIndicators();
         tonalLane.refreshFolderIndicators();
@@ -190,16 +182,9 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
             safeThis->repaint();
         });
     };
-    tonalLane.onSampleChanged = [this] {
-        audioProcessor.offlineMixRenderer.triggerRender();
-        repaint();
-    };
-    tonalLane.onSoloChanged = [this] {
-        updateSoloButtonStates();
-    };
-    tonalLane.onBrowseRequested = [this] {
-        sampleBrowser.openForLane(2);
-    };
+    tonalLane.onSampleChanged = [this] { audioProcessor.offlineMixRenderer.triggerRender(); repaint(); };
+    tonalLane.onSoloChanged = [this] { updateSoloButtonStates(); };
+    tonalLane.onBrowseRequested = [this] { sampleBrowser.openForLane(2); };
     tonalLane.onFoldersChanged = [this] {
         transientLane.refreshFolderIndicators();
         tonalLane.refreshFolderIndicators();
@@ -233,7 +218,6 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
 
     updateSoloButtonStates();
 
-    // 画面を開き直した際にも既存のレンダリング結果を即時反映して波形を表示
     lastSeenSeparationGen = audioProcessor.getSeparationGeneration();
     juce::AudioBuffer<float> initFull, initTrans, initTonal, initLayer;
     std::vector<float> initRatios;
@@ -251,13 +235,15 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
         layerLane.setWaveBuffer(initLayer);
     }
 
-    // 最新レンダリングをバックグラウンドにリクエスト
     audioProcessor.offlineMixRenderer.triggerRender();
 
-    tooltipWindow = std::make_unique<juce::TooltipWindow>(this, 450);
+    tooltipWindow = std::make_unique<juce::TooltipWindow>(this, 420);
 
-    setSize(1080, 800);
-    startTimer(30); // 30Hzで波形とHUDをリフレッシュ
+    // 6A: リサイズ対応 + 下限・上限クランプ
+    setResizable(true, true);
+    setResizeLimits(1000, 740, 1680, 1240);
+    setSize(kBaseW, kBaseH);
+    startTimerHz(30);
 }
 
 AnatomyAudioProcessorEditor::~AnatomyAudioProcessorEditor()
@@ -266,6 +252,35 @@ AnatomyAudioProcessorEditor::~AnatomyAudioProcessorEditor()
     tooltipWindow.reset();
     removeAllChildren();
     setLookAndFeel(nullptr);
+}
+
+void AnatomyAudioProcessorEditor::applyHeaderButtonTheme()
+{
+    auto styleBtn = [](juce::TextButton& b, juce::Colour c) {
+        b.setColour(juce::TextButton::buttonColourId, AnatomyColors::knobTrack);
+        b.setColour(juce::TextButton::textColourOffId, c);
+    };
+
+    styleBtn(initButton,  AnatomyColors::rose);
+    styleBtn(loadButton,  AnatomyColors::accentTransient);
+    styleBtn(resetButton, AnatomyColors::textDim);
+    styleBtn(scaleButton, AnatomyColors::accentFull);
+
+    themeCombo.setColour(juce::ComboBox::backgroundColourId, AnatomyColors::knobTrack);
+    themeCombo.setColour(juce::ComboBox::textColourId, AnatomyColors::text);
+    themeCombo.setColour(juce::ComboBox::outlineColourId, AnatomyColors::panelLine);
+}
+
+void AnatomyAudioProcessorEditor::cycleWindowScale()
+{
+    scalePresetIndex = (scalePresetIndex + 1) % 3;
+    static constexpr float kScales[3] = { 1.0f, 1.20f, 1.35f };
+    static const char* kLabels[3]     = { "100%", "120%", "135%" };
+
+    const float s = kScales[scalePresetIndex];
+    scaleButton.setButtonText(kLabels[scalePresetIndex]);
+    setSize(static_cast<int>(std::round(kBaseW * s)),
+            static_cast<int>(std::round(kBaseH * s)));
 }
 
 void AnatomyAudioProcessorEditor::updateSoloButtonStates()
@@ -277,29 +292,23 @@ void AnatomyAudioProcessorEditor::updateSoloButtonStates()
 
 void AnatomyAudioProcessorEditor::resetAllParameters()
 {
-    // 1. カスタムサンプルをクリアして最初のHPSS分離音源に戻す
     audioProcessor.clearCustomSampleFromUI(1);
     audioProcessor.clearCustomSampleFromUI(2);
     audioProcessor.clearCustomSampleFromUI(3);
 
-    // 2. APVTS パラメータをデフォルト値に戻す
     for (auto* param : audioProcessor.getParameters())
         param->setValueNotifyingHost(param->getDefaultValue());
 
-    // 3. FX ラックのスロット配置・ChipBar をデフォルト順にリセット
     fxRackView.resetAllSlotsToDefault();
 
-    // 4. Solo モードを解除
     audioProcessor.setSoloMode(0);
     updateSoloButtonStates();
 
-    // 5. UIのBROWSEボタン表示をリセット
     transientLane.resetCustomSampleState();
     tonalLane.resetCustomSampleState();
     layerLane.resetCustomSampleState();
     transientLane.requestAutoFit();
 
-    // 6. Start / End オフセットとフェードを初期化
     double sr = audioProcessor.getFileSampleRate();
     float durMs = (sr > 0.0) ? (static_cast<float>(audioProcessor.getRawInputBufferForUI().getNumSamples()) / static_cast<float>(sr)) * 1000.0f : 0.0f;
     audioProcessor.setOffsetsFromUI(0, 0.0f, durMs);
@@ -316,7 +325,6 @@ void AnatomyAudioProcessorEditor::resetAllParameters()
 
 void AnatomyAudioProcessorEditor::initializeAllLanes()
 {
-    // 1. APVTS 全パラメータと FX ラック・Solo・Before 状態を先にデフォルトへ戻す
     for (auto* param : audioProcessor.getParameters())
         param->setValueNotifyingHost(param->getDefaultValue());
 
@@ -325,12 +333,10 @@ void AnatomyAudioProcessorEditor::initializeAllLanes()
     updateSoloButtonStates();
     fullMixLane.resetBeforeState();
 
-    // 2. パラメータ変更で立った再解析/再レンダフラグごと全レーンのオーディオバッファを完全クリア
     audioProcessor.clearAllSamples();
     lastSeenSeparationGen = audioProcessor.getSeparationGeneration();
     wasProcessing = false;
 
-    // 3. 各レーンの BROWSE 表示と波形を空状態へリセット
     transientLane.resetCustomSampleState();
     tonalLane.resetCustomSampleState();
     layerLane.resetCustomSampleState();
@@ -380,11 +386,8 @@ void AnatomyAudioProcessorEditor::filesDropped(const juce::StringArray& files, i
     if (ext != ".wav" && ext != ".aif" && ext != ".aiff" && ext != ".mp3" && ext != ".flac") return;
 
     juce::Point<int> dropPoint(x, y);
-
     if (fullMixLane.getBounds().contains(dropPoint))
-    {
         loadAudioFile(file);
-    }
 }
 
 void AnatomyAudioProcessorEditor::timerCallback()
@@ -394,7 +397,37 @@ void AnatomyAudioProcessorEditor::timerCallback()
     separationBar.syncFromProcessor();
     fxRackView.synchronizeDetailsFromParameters();
 
-    // 波形バッファの取得と更新（新規レンダ完了時のみバッファと波形を再生成）
+    // 6B: ロックフリー読み取り専用テレメトリ取得 (ピーク & 4レーン再生位置)
+    {
+        const auto tel = audioProcessor.consumeLiveTelemetry();
+
+        const float normL = linearToMeterNorm(tel.peakL);
+        const float normR = linearToMeterNorm(tel.peakR);
+
+        // 高速アタック・滑らか減衰 (30Hz 換算 ~18 dB/s)
+        meterDispL = (normL >= meterDispL) ? normL : std::max(0.0f, meterDispL - 0.045f);
+        meterDispR = (normR >= meterDispR) ? normR : std::max(0.0f, meterDispR - 0.045f);
+
+        if (normL >= meterHoldL) { meterHoldL = normL; meterHoldFramesL = 32; }
+        else if (meterHoldFramesL > 0) --meterHoldFramesL;
+        else meterHoldL = std::max(meterDispL, meterHoldL - 0.025f);
+
+        if (normR >= meterHoldR) { meterHoldR = normR; meterHoldFramesR = 32; }
+        else if (meterHoldFramesR > 0) --meterHoldFramesR;
+        else meterHoldR = std::max(meterDispR, meterHoldR - 0.025f);
+
+        if (tel.peakL >= 0.995f || tel.peakR >= 0.995f)
+            clipLatchFrames = 45;
+        else if (clipLatchFrames > 0)
+            --clipLatchFrames;
+
+        fullMixLane.setPlayheadMs(tel.playheadMs[0]);
+        transientLane.setPlayheadMs(tel.playheadMs[1]);
+        tonalLane.setPlayheadMs(tel.playheadMs[2]);
+        layerLane.setPlayheadMs(tel.playheadMs[3]);
+    }
+
+    // 波形バッファ更新
     juce::AudioBuffer<float> tempTrans, tempTonal, tempFullMix, tempLayer;
     std::vector<float> mixRatios;
     if (audioProcessor.offlineMixRenderer.getRenderedResults(tempFullMix, tempTrans, tempTonal, tempLayer, mixRatios))
@@ -411,7 +444,6 @@ void AnatomyAudioProcessorEditor::timerCallback()
             fullMixLane.setWaveRatioData(mixRatios);
         }
 
-        // 分離更新時 (Time / Hybrid 切替・再分離完了時) は抽出トランジェント範囲へ自動拡大フィット
         transientLane.setWaveBuffer(tempTrans, sepUpdated);
         tonalLane.setWaveBuffer(tempTonal);
         layerLane.setWaveBuffer(tempLayer);
@@ -425,7 +457,6 @@ void AnatomyAudioProcessorEditor::timerCallback()
     tonalLane.setWaveOffsets(audioProcessor.tonalStartOffsetMs, audioProcessor.tonalEndOffsetMs, sr);
     layerLane.setWaveOffsets(audioProcessor.layerStartOffsetMs, audioProcessor.layerEndOffsetMs, sr);
 
-    // フェード設定の反映
     float tInMs, tOutMs, tInTension, tOutTension;
     audioProcessor.getFadeForUI(1, tInMs, tOutMs, tInTension, tOutTension);
     transientLane.setWaveFade(tInMs, tOutMs, tInTension, tOutTension);
@@ -433,37 +464,37 @@ void AnatomyAudioProcessorEditor::timerCallback()
     float oInMs, oOutMs, oInTension, oOutTension;
     audioProcessor.getFadeForUI(2, oInMs, oOutMs, oInTension, oOutTension);
     tonalLane.setWaveFade(oInMs, oOutMs, oInTension, oOutTension);
-    
+
     float lInMs, lOutMs, lInTension, lOutTension;
     audioProcessor.getFadeForUI(3, lInMs, lOutMs, lInTension, lOutTension);
     layerLane.setWaveFade(lInMs, lOutMs, lInTension, lOutTension);
 
-    // HUD更新
     auto& rawBuf = audioProcessor.getRawInputBufferForUI();
     if (rawBuf.getNumSamples() > 0)
     {
-        double lengthSec = (double)rawBuf.getNumSamples() / sr;
-        hudFile = "Sample: Loaded (" + juce::String(lengthSec, 2) + "s)";
-        hudSr   = "Rate: " + juce::String((int)sr) + " Hz";
+        double lengthSec = static_cast<double>(rawBuf.getNumSamples()) / sr;
+        hudLength = juce::String(lengthSec, 2) + "s";
+        hudSr     = juce::String(sr * 0.001, (static_cast<int>(sr) % 1000 == 0) ? 0 : 1) + "kHz";
     }
     else
     {
-        hudFile = "Sample: (No file loaded)";
-        hudSr   = "Rate: 44100 Hz";
+        hudLength = "---";
+        hudSr     = "44.1kHz";
     }
 
     if (audioProcessor.isCurrentlyProcessing())
     {
-        int percent = (int)std::round(audioProcessor.getHpssProgress() * 100.0f);
-        hudStatus = "SPLICING SOURCE ATOMS... " + juce::String(percent) + "%";
+        int percent = static_cast<int>(std::round(audioProcessor.getHpssProgress() * 100.0f));
+        hudStatus = "SPLICING " + juce::String(percent) + "%";
+    }
+    else if (audioProcessor.isPitchBaking())
+    {
+        hudStatus = "BAKING PITCH";
     }
     else
     {
-        hudStatus = "Engine: Ready";
+        hudStatus = "READY";
     }
-
-    // ヘッダーHUDと選択エリア名表示を常に最新化
-    repaint(310, 8, getWidth() - 310, 36);
 
     if (wasProcessing && !audioProcessor.isCurrentlyProcessing())
     {
@@ -475,34 +506,167 @@ void AnatomyAudioProcessorEditor::timerCallback()
     repaint(0, 0, getWidth(), kHeaderH);
 }
 
+void AnatomyAudioProcessorEditor::drawStereoLedMeter(juce::Graphics& g, juce::Rectangle<float> bounds) const
+{
+    AnatomyDraw::drawRecessedWell(g, bounds, 4.0f);
+    g.setColour(AnatomyColors::panelLine);
+    g.drawRoundedRectangle(bounds.reduced(0.5f), 4.0f, 0.8f);
+
+    const float padX = 14.0f;
+    const float rightPad = 12.0f;
+    const float trackX = bounds.getX() + padX;
+    const float trackW = std::max(24.0f, bounds.getWidth() - padX - rightPad);
+
+    auto drawChannel = [&](float y, const char* chLabel, float level, float hold)
+    {
+        g.setFont(AnatomyColors::monoFont(7.8f, true));
+        g.setColour(AnatomyColors::textDim);
+        g.drawText(chLabel, static_cast<int>(bounds.getX()) + 4, static_cast<int>(y) - 2, 10, 10,
+                   juce::Justification::centredLeft, false);
+
+        constexpr int kSegs = 16;
+        const float segGap = 1.5f;
+        const float segW = (trackW - segGap * (kSegs - 1)) / static_cast<float>(kSegs);
+        const float segH = 6.0f;
+
+        for (int i = 0; i < kSegs; ++i)
+        {
+            const float thresh = static_cast<float>(i + 1) / static_cast<float>(kSegs);
+            const float sx = trackX + static_cast<float>(i) * (segW + segGap);
+            const bool lit = (level >= thresh - (0.5f / kSegs));
+
+            juce::Colour segCol = (i >= 14) ? AnatomyColors::rose
+                                : (i >= 11) ? AnatomyColors::peach
+                                            : AnatomyColors::accentTransient;
+
+            g.setColour(lit ? segCol.withAlpha(0.92f) : AnatomyColors::knobTrack.withAlpha(0.42f));
+            g.fillRoundedRectangle(sx, y, segW, segH, 1.0f);
+        }
+
+        // ピークホールドティック
+        if (hold > 0.02f)
+        {
+            const float hx = trackX + juce::jlimit(0.0f, 1.0f, hold) * trackW;
+            g.setColour(hold >= 0.92f ? AnatomyColors::rose : AnatomyColors::text);
+            g.fillRect(hx - 0.75f, y - 0.5f, 1.5f, segH + 1.0f);
+        }
+    };
+
+    const float topY = bounds.getY() + 7.5f;
+    const float btmY = bounds.getY() + 18.5f;
+    drawChannel(topY, "L", meterDispL, meterHoldL);
+    drawChannel(btmY, "R", meterDispR, meterHoldR);
+
+    // 右端 CLIP インジケータ LED
+    const float clipX = bounds.getRight() - 8.0f;
+    const float clipY = bounds.getCentreY() - 3.0f;
+    if (clipLatchFrames > 0)
+    {
+        g.setColour(AnatomyColors::rose.withAlpha(0.45f));
+        g.fillEllipse(clipX - 2.0f, clipY - 2.0f, 10.0f, 10.0f);
+        g.setColour(AnatomyColors::rose);
+    }
+    else
+    {
+        g.setColour(AnatomyColors::knobTrack.withAlpha(0.65f));
+    }
+    g.fillEllipse(clipX, clipY, 5.5f, 5.5f);
+}
+
 void AnatomyAudioProcessorEditor::paint(juce::Graphics& g)
 {
-    // 全体背景
+    // 全体カーボンシャーシ背景
     g.fillAll(AnatomyColors::bg);
 
-    // --- 1段目: ヘッダー ---
-    // グラデーションタイトルロゴ
-    g.setFont(juce::Font(juce::FontOptions(22.0f, juce::Font::bold)));
-    juce::ColourGradient titleGrad(AnatomyColors::mint, 20.0f, 16.0f,
-                                   AnatomyColors::pink, 240.0f, 36.0f, false);
-    titleGrad.addColour(0.5, AnatomyColors::lavender);
-    g.setGradientFill(titleGrad);
-    g.drawText("A N A T O M Y", 20, 8, 220, 26, juce::Justification::centredLeft);
-
-    g.setColour(AnatomyColors::textDim);
-    g.setFont(juce::Font(juce::FontOptions(10.5f)));
-    g.drawText("OTODESK  |  Anatomy V" ANATOMY_VERSION_STRING "  4D Hybrid & Time Audio Splice", 22, 34, 380, 14, juce::Justification::centredLeft);
-
-    // HUD (ロゴ右側・2行)
-    g.setFont(juce::Font(juce::FontOptions(10.5f)));
-    g.setColour(AnatomyColors::text.withAlpha(0.85f));
-    g.drawText(hudFile + "   " + hudSr, 320, 12, 300, 14, juce::Justification::centredLeft);
-
-    g.setColour(audioProcessor.isCurrentlyProcessing() ? AnatomyColors::accentTransient : AnatomyColors::textDim);
-    g.drawText(hudStatus, 320, 30, 90, 14, juce::Justification::centredLeft);
-
-    // 選択エリアのサンプル名表示 (Engine: Ready の右隣)
+    // ヘッダーバー背景 & 下端ディバイダー
     {
+        juce::ColourGradient hdrGrad(AnatomyColors::panel.brighter(0.05f), 0.0f, 0.0f,
+                                     AnatomyColors::bg, 0.0f, static_cast<float>(kHeaderH), false);
+        g.setGradientFill(hdrGrad);
+        g.fillRect(0, 0, getWidth(), kHeaderH);
+
+        g.setColour(AnatomyColors::panelLine);
+        g.fillRect(0, kHeaderH - 1, getWidth(), 1);
+    }
+
+    // --- 左端: 幾何学スプリットエンブレム + ロゴ ---
+    {
+        const float ex = 16.0f;
+        const float ey = 12.0f;
+        const float ew = 26.0f;
+        const float eh = 28.0f;
+        const juce::Rectangle<float> emblem(ex, ey, ew, eh);
+        AnatomyDraw::drawRecessedWell(g, emblem, 4.0f);
+        g.setColour(AnatomyColors::panelLine);
+        g.drawRoundedRectangle(emblem, 4.0f, 0.9f);
+
+        // 左側: シャープトランジェントパルス (シアン)
+        juce::Path pTr;
+        pTr.startNewSubPath(ex + 3.5f, ey + 15.0f);
+        pTr.lineTo(ex + 7.0f, ey + 15.0f);
+        pTr.lineTo(ex + 9.5f, ey + 5.5f);
+        pTr.lineTo(ex + 12.0f, ey + 23.0f);
+        pTr.lineTo(ex + 13.8f, ey + 15.0f);
+        g.setColour(AnatomyColors::accentTransient);
+        g.strokePath(pTr, juce::PathStrokeType(1.5f));
+
+        // 右側: 滑らかトーナル波 (マゼンタ)
+        juce::Path pTo;
+        pTo.startNewSubPath(ex + 14.5f, ey + 15.0f);
+        pTo.cubicTo(ex + 16.5f, ey + 8.5f, ex + 19.0f, ey + 21.5f, ex + 22.5f, ey + 15.0f);
+        g.setColour(AnatomyColors::accentTonal);
+        g.strokePath(pTo, juce::PathStrokeType(1.4f));
+
+        // タイトルロゴ
+        g.setFont(AnatomyColors::uiFont(20.0f, true));
+        juce::ColourGradient titleGrad(AnatomyColors::text, 48.0f, 10.0f,
+                                       AnatomyColors::accentTransient.interpolatedWith(AnatomyColors::text, 0.45f), 200.0f, 28.0f, false);
+        g.setGradientFill(titleGrad);
+        g.drawText("A N A T O M Y", 49, 8, 175, 22, juce::Justification::centredLeft);
+
+        g.setFont(AnatomyColors::monoFont(8.4f, false));
+        g.setColour(AnatomyColors::textDim);
+        g.drawText("OTODESK // SPLICE LAB  V" ANATOMY_VERSION_STRING, 50, 32, 195, 13, juce::Justification::centredLeft);
+    }
+
+    // --- 中央: OLED テレメトリディスプレイ ---
+    if (headerOledRect.getWidth() > 120)
+    {
+        const auto oledF = headerOledRect.toFloat();
+        AnatomyDraw::drawRecessedWell(g, oledF, 4.5f);
+        g.setColour(AnatomyColors::panelLine);
+        g.drawRoundedRectangle(oledF.reduced(0.5f), 4.5f, 0.85f);
+
+        // 上段: ステータス LED + SR / LEN / STATE
+        const bool isBusy = audioProcessor.isCurrentlyProcessing();
+        const bool isBake = audioProcessor.isPitchBaking();
+        const juce::Colour stateCol = isBusy ? AnatomyColors::peach
+                                    : (isBake ? AnatomyColors::babyBlue : AnatomyColors::accentTransient);
+
+        const float ledX = oledF.getX() + 9.0f;
+        const float ledY = oledF.getY() + 10.0f;
+        g.setColour(stateCol.withAlpha(0.35f));
+        g.fillEllipse(ledX - 4.0f, ledY - 4.0f, 8.0f, 8.0f);
+        g.setColour(stateCol);
+        g.fillEllipse(ledX - 2.0f, ledY - 2.0f, 4.0f, 4.0f);
+
+        g.setFont(AnatomyColors::monoFont(8.8f, true));
+        g.setColour(stateCol);
+        g.drawText(hudStatus, static_cast<int>(ledX) + 7, headerOledRect.getY() + 3, 96, 14,
+                   juce::Justification::centredLeft, false);
+
+        g.setFont(AnatomyColors::monoFont(8.6f, false));
+        g.setColour(AnatomyColors::text.withAlpha(0.84f));
+        g.drawText("SR " + hudSr + "   LEN " + hudLength,
+                   headerOledRect.getX() + 106, headerOledRect.getY() + 3,
+                   std::max(40, headerOledRect.getWidth() - 114), 14,
+                   juce::Justification::centredRight, true);
+
+        // 微細水平仕切り
+        g.setColour(AnatomyColors::grid);
+        g.fillRect(headerOledRect.getX() + 6, headerOledRect.getY() + 18, headerOledRect.getWidth() - 12, 1);
+
+        // 下段: 選択レーンバッジ + サンプル名
         TargetRoute route = fxRackView.getTargetRoute();
         juce::String selectedLaneName;
         juce::String selectedSampleName;
@@ -510,37 +674,31 @@ void AnatomyAudioProcessorEditor::paint(juce::Graphics& g)
 
         if (route == TargetRoute::Transient)
         {
-            selectedLaneName = "TRANSIENT";
+            selectedLaneName = "TRN";
             selectedColour = AnatomyColors::accentTransient;
             if (audioProcessor.isCustomSampleLoaded(1))
             {
                 auto f = audioProcessor.getLastLoadedFile(1);
                 selectedSampleName = f.existsAsFile() ? f.getFileName() : audioProcessor.getCustomSampleName(1);
             }
-            else
-            {
-                auto f = audioProcessor.getLastLoadedFile(0);
-                if (f.existsAsFile()) selectedSampleName = f.getFileName();
-            }
+            else if (auto f = audioProcessor.getLastLoadedFile(0); f.existsAsFile())
+                selectedSampleName = f.getFileName();
         }
         else if (route == TargetRoute::Tonal)
         {
-            selectedLaneName = "TONAL";
+            selectedLaneName = "TON";
             selectedColour = AnatomyColors::accentTonal;
             if (audioProcessor.isCustomSampleLoaded(2))
             {
                 auto f = audioProcessor.getLastLoadedFile(2);
                 selectedSampleName = f.existsAsFile() ? f.getFileName() : audioProcessor.getCustomSampleName(2);
             }
-            else
-            {
-                auto f = audioProcessor.getLastLoadedFile(0);
-                if (f.existsAsFile()) selectedSampleName = f.getFileName();
-            }
+            else if (auto f = audioProcessor.getLastLoadedFile(0); f.existsAsFile())
+                selectedSampleName = f.getFileName();
         }
         else if (route == TargetRoute::Layer)
         {
-            selectedLaneName = "LAYER";
+            selectedLaneName = "LYR";
             selectedColour = AnatomyColors::peach;
             if (audioProcessor.isCustomSampleLoaded(3))
             {
@@ -548,115 +706,122 @@ void AnatomyAudioProcessorEditor::paint(juce::Graphics& g)
                 selectedSampleName = f.existsAsFile() ? f.getFileName() : audioProcessor.getCustomSampleName(3);
             }
             else
-            {
                 selectedSampleName = "(No Sample)";
-            }
         }
-        else // FullMix
+        else
         {
-            selectedLaneName = "FULLMIX";
+            selectedLaneName = "MIX";
             selectedColour = AnatomyColors::accentFull;
-            auto f = audioProcessor.getLastLoadedFile(0);
-            if (f.existsAsFile()) selectedSampleName = f.getFileName();
+            if (auto f = audioProcessor.getLastLoadedFile(0); f.existsAsFile())
+                selectedSampleName = f.getFileName();
         }
 
         if (selectedSampleName.isEmpty())
-            selectedSampleName = "(No Sample)";
+            selectedSampleName = "(No Sample Loaded)";
 
-        int sampleX = 415;
-        int rightLimit = (initButton.getX() > sampleX) ? (initButton.getX() - 10) : (getWidth() - 360);
-        int maxSampleW = rightLimit - sampleX;
-        if (maxSampleW > 50)
-        {
-            g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
-            g.setColour(selectedColour);
-            g.drawText("[" + selectedLaneName + "]  " + selectedSampleName,
-                       sampleX, 30, maxSampleW, 14, juce::Justification::centredLeft, true);
-        }
+        const juce::Rectangle<float> tagRect(oledF.getX() + 6.0f, oledF.getY() + 21.0f, 34.0f, 13.0f);
+        g.setColour(selectedColour.withAlpha(0.22f));
+        g.fillRoundedRectangle(tagRect, 2.5f);
+        g.setColour(selectedColour.withAlpha(0.85f));
+        g.drawRoundedRectangle(tagRect, 2.5f, 0.8f);
+        g.setFont(AnatomyColors::monoFont(8.0f, true));
+        g.drawText(selectedLaneName, tagRect.toNearestInt(), juce::Justification::centred, false);
+
+        g.setFont(AnatomyColors::monoFont(9.0f, false));
+        g.setColour(AnatomyColors::text.withAlpha(0.92f));
+        g.drawText(selectedSampleName,
+                   static_cast<int>(tagRect.getRight()) + 6, headerOledRect.getY() + 20,
+                   std::max(40, headerOledRect.getWidth() - 52), 15,
+                   juce::Justification::centredLeft, true);
     }
 
-    // 解析中オーバーレイ表示
+    // --- リアルタイム極小ステレオ L/R LED ピークメーター (6B) ---
+    if (headerMeterRect.getWidth() >= 70)
+        drawStereoLedMeter(g, headerMeterRect.toFloat());
+
+    // --- 解析中オーバーレイ表示 ---
     if (audioProcessor.isCurrentlyProcessing())
     {
-        g.setColour(juce::Colours::black.withAlpha(0.6f));
+        g.setColour(juce::Colours::black.withAlpha(0.68f));
         g.fillRect(0, kHeaderH, getWidth(), getHeight() - kHeaderH);
 
         float progress = audioProcessor.getHpssProgress();
         int percent = static_cast<int>(std::round(progress * 100.0f));
 
-        g.setColour(AnatomyColors::panel);
-        g.fillRoundedRectangle((float)getWidth() / 2 - 160, (float)getHeight() / 2 - 40, 320.0f, 80.0f, 8.0f);
+        const juce::Rectangle<float> box(getWidth() * 0.5f - 170.0f, getHeight() * 0.5f - 44.0f, 340.0f, 88.0f);
+        AnatomyDraw::drawChassisPanel(g, box, AnatomyColors::accentTransient, true, 6.0f);
+
+        g.setFont(AnatomyColors::monoFont(12.5f, true));
         g.setColour(AnatomyColors::accentTransient);
-        g.drawRoundedRectangle((float)getWidth() / 2 - 160, (float)getHeight() / 2 - 40, 320.0f, 80.0f, 8.0f, 1.5f);
+        g.drawText("SPLICING SOURCE ATOMS  //  " + juce::String(percent) + "%",
+                   box.toNearestInt().withHeight(34).translated(0, 10), juce::Justification::centred);
 
-        g.setFont(juce::Font(juce::FontOptions(14.0f, juce::Font::bold)));
-        g.drawText("SPLICING SOURCE ATOMS: " + juce::String(percent) + "%",
-                   getWidth() / 2 - 150, getHeight() / 2 - 30, 300, 24, juce::Justification::centred);
-
-        // プログレスバー
-        g.setColour(AnatomyColors::knobTrack);
-        g.fillRoundedRectangle((float)getWidth() / 2 - 120, (float)getHeight() / 2 + 6, 240.0f, 10.0f, 5.0f);
-        g.setColour(AnatomyColors::mint);
-        g.fillRoundedRectangle((float)getWidth() / 2 - 120, (float)getHeight() / 2 + 6, 240.0f * progress, 10.0f, 5.0f);
+        const juce::Rectangle<float> barTrack(box.getX() + 28.0f, box.getCentreY() + 10.0f, box.getWidth() - 56.0f, 8.0f);
+        AnatomyDraw::drawRecessedWell(g, barTrack, 4.0f);
+        if (progress > 0.005f)
+        {
+            g.setColour(AnatomyColors::accentTransient);
+            g.fillRoundedRectangle(barTrack.withWidth(barTrack.getWidth() * progress), 4.0f);
+        }
     }
 }
 
 void AnatomyAudioProcessorEditor::resized()
 {
-    // --- 1段目: ヘッダーボタン (右側) ---
-    // [INIT] -> [LOAD] -> [◀] -> [▶] -> [RESET] -> [THEME]
+    // --- 1段目: ヘッダー右側コントロール ---
+    // [INIT 46] [LOAD 52] [◀ 22] [▶ 22] [RST 38] [100% 44] [THEME 94]
     int hX = getWidth() - kMargin;
+    const int btnY = 15;
+    const int btnH = 24;
 
-    hX -= 90;
-    themeCombo.setBounds(hX, 16, 90, 24);
+    hX -= 94; themeCombo.setBounds(hX, btnY, 94, btnH);
+    hX -= (6 + 44); scaleButton.setBounds(hX, btnY, 44, btnH);
+    hX -= (6 + 38); resetButton.setBounds(hX, btnY, 38, btnH);
+    hX -= (8 + 22); nextLoadBtn.setBounds(hX, btnY, 22, btnH);
+    hX -= (2 + 22); prevLoadBtn.setBounds(hX, btnY, 22, btnH);
+    hX -= (4 + 52); loadButton.setBounds(hX, btnY, 52, btnH);
+    hX -= (6 + 46); initButton.setBounds(hX, btnY, 46, btnH);
 
-    hX -= 10;
-    hX -= 64;
-    resetButton.setBounds(hX, 16, 64, 24);
+    // メーター (幅 118px) と OLED ディスプレイ (残余幅すべて)
+    const int meterW = 118;
+    const int meterRight = hX - 10;
+    headerMeterRect = juce::Rectangle<int>(meterRight - meterW, 9, meterW, 38);
 
-    hX -= 8;
-    hX -= 24;
-    nextLoadBtn.setBounds(hX, 16, 24, 24);
+    const int oledLeft = 246;
+    const int oledW = std::max(0, headerMeterRect.getX() - 8 - oledLeft);
+    headerOledRect = juce::Rectangle<int>(oledLeft, 9, oledW, 38);
 
-    hX -= 4;
-    hX -= 24;
-    prevLoadBtn.setBounds(hX, 16, 24, 24);
+    // --- 縦方向リサイズ対応レイアウト (6A) ---
+    const int fullW = getWidth() - kMargin * 2;
+    const int availH = getHeight() - kHeaderH - 12;
+    const int fixedGaps = 6 + 6 + 6;
+    const int contentH = std::max(400, availH - kSepBarH - fixedGaps);
 
-    hX -= 6;
-    hX -= 64;
-    loadButton.setBounds(hX, 16, 64, 24);
+    const int baseContentH = kFullMixH + kLanesH + kFxH; // 642
+    const int deltaH = contentH - baseContentH;
 
-    hX -= 8;
-    hX -= 54;
-    initButton.setBounds(hX, 16, 54, 24);
+    const int fullMixH = std::max(118, kFullMixH + static_cast<int>(std::round(deltaH * 0.28f)));
+    const int lanesH   = std::max(206, kLanesH   + static_cast<int>(std::round(deltaH * 0.46f)));
+    const int fxH      = std::max(246, contentH - fullMixH - lanesH);
 
-    // --- 1.5段目: Separation Engine Bar (全幅) ---
-    int curY = kHeaderH + 2;
-    int fullW = getWidth() - kMargin * 2;
+    int curY = kHeaderH + 4;
     separationBar.setBounds(kMargin, curY, fullW, kSepBarH);
     curY += kSepBarH + 6;
 
-    // --- 2段目: FullMixPreview & LayerView (50% スプリット) ---
-    int halfW = (fullW - 10) / 2;
+    const int laneGap = 10;
+    const int halfW = (fullW - laneGap) / 2;
 
-    fullMixLane.setBounds(kMargin, curY, halfW, kFullMixH + 4);
-    layerLane.setBounds(kMargin + halfW + 10, curY, halfW, kFullMixH + 4);
+    fullMixLane.setBounds(kMargin, curY, halfW, fullMixH);
+    layerLane.setBounds(kMargin + halfW + laneGap, curY, fullW - halfW - laneGap, fullMixH);
+    curY += fullMixH + 6;
 
-    curY += kFullMixH + 10;
+    transientLane.setBounds(kMargin, curY, halfW, lanesH);
+    tonalLane.setBounds(kMargin + halfW + laneGap, curY, fullW - halfW - laneGap, lanesH);
+    curY += lanesH + 6;
 
-    // --- 3段目: TransientView & TonalView (50% スプリット) ---
-    int laneGap = 10;
-    int laneW = (fullW - laneGap) / 2;
+    fxRackView.setBounds(kMargin, curY, fullW, fxH);
 
-    transientLane.setBounds(kMargin, curY, laneW, kLanesH);
-    tonalLane.setBounds(kMargin + laneW + laneGap, curY, laneW, kLanesH);
-
-    curY += kLanesH + 6;
-
-    // --- 4段目: Card FX Rack ---
-    fxRackView.setBounds(kMargin, curY, fullW, kFxH);
-
-    // --- 最前面スマートブラウザオーバーレイ ---
+    // 最前面スマートブラウザオーバーレイ
     sampleBrowser.setBounds(getLocalBounds());
 }
 
@@ -667,7 +832,7 @@ void AnatomyAudioProcessorEditor::loadAudioFile(const juce::File& file)
         return;
 
     const double sr = (reader->sampleRate > 0.0) ? reader->sampleRate : 44100.0;
-    const int maxAllowed = static_cast<int>(sr * 300.0); // 安全上限: 最大5分
+    const int maxAllowed = static_cast<int>(sr * 300.0);
     juce::AudioBuffer<float> buffer;
     if (!AudioFileLoader::readBufferSafe(*reader, buffer, maxAllowed, 2))
         return;

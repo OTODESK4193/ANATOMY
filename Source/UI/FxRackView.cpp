@@ -72,8 +72,8 @@ FxRackView::FxRackView(AnatomyAudioProcessor& p) : proc(p)
         });
     };
 
-    // OTT LOW/MID/HIGH ボタン
-    juce::StringArray bNames{ "LOW", "MID", "HIGH" };
+    // OTT LO/MI/HI ボタン
+    juce::StringArray bNames{ "LO", "MI", "HI" };
     for (int i = 0; i < 3; ++i)
     {
         ottBandSelectBtns[i].setButtonText(bNames[i]);
@@ -130,17 +130,43 @@ void FxRackView::setTargetRoute(TargetRoute route)
 {
     activeRoute = route;
 
-    btnTabTransient.setColour(juce::TextButton::textColourOffId,
-        (route == TargetRoute::Transient) ? AnatomyColors::accentTransient : AnatomyColors::textDim);
-    btnTabTonal.setColour(juce::TextButton::textColourOffId,
-        (route == TargetRoute::Tonal) ? AnatomyColors::accentTonal : AnatomyColors::textDim);
-    btnTabFullMix.setColour(juce::TextButton::textColourOffId,
-        (route == TargetRoute::FullMix) ? AnatomyColors::accentFull : AnatomyColors::textDim);
-    btnTabLayer.setColour(juce::TextButton::textColourOffId,
-        (route == TargetRoute::Layer) ? AnatomyColors::peach : AnatomyColors::textDim);
+    auto styleTabState = [](juce::TextButton& b, bool active, juce::Colour accent) {
+        b.setToggleState(active, juce::dontSendNotification);
+        b.setColour(juce::TextButton::buttonColourId, AnatomyColors::scopeBg);
+        b.setColour(juce::TextButton::buttonOnColourId, accent.withAlpha(0.26f));
+        b.setColour(juce::TextButton::textColourOffId, AnatomyColors::textDim);
+        b.setColour(juce::TextButton::textColourOnId, accent.brighter(0.18f));
+    };
+
+    styleTabState(btnTabTransient, route == TargetRoute::Transient, AnatomyColors::accentTransient);
+    styleTabState(btnTabTonal,     route == TargetRoute::Tonal,     AnatomyColors::accentTonal);
+    styleTabState(btnTabLayer,     route == TargetRoute::Layer,     AnatomyColors::peach);
+    styleTabState(btnTabFullMix,   route == TargetRoute::FullMix,   AnatomyColors::accentFull);
 
     updateAllCardStates();
     selectSlot(0);
+    repaint();
+}
+
+void FxRackView::updateThemeColors()
+{
+    auto styleTabState = [](juce::TextButton& b, bool active, juce::Colour accent) {
+        b.setToggleState(active, juce::dontSendNotification);
+        b.setColour(juce::TextButton::buttonColourId, AnatomyColors::scopeBg);
+        b.setColour(juce::TextButton::buttonOnColourId, accent.withAlpha(0.26f));
+        b.setColour(juce::TextButton::textColourOffId, AnatomyColors::textDim);
+        b.setColour(juce::TextButton::textColourOnId, accent.brighter(0.18f));
+    };
+
+    styleTabState(btnTabTransient, activeRoute == TargetRoute::Transient, AnatomyColors::accentTransient);
+    styleTabState(btnTabTonal,     activeRoute == TargetRoute::Tonal,     AnatomyColors::accentTonal);
+    styleTabState(btnTabLayer,     activeRoute == TargetRoute::Layer,     AnatomyColors::peach);
+    styleTabState(btnTabFullMix,   activeRoute == TargetRoute::FullMix,   AnatomyColors::accentFull);
+
+    for (auto& c : cards)
+        if (c != nullptr) c->updateThemeColors();
+
+    rebuildDetails();
     repaint();
 }
 
@@ -248,19 +274,101 @@ void FxRackView::synchronizeDetailsFromParameters()
         if (cards[(size_t)i] != nullptr)
             cards[(size_t)i]->syncDynamicIndicators();
 
-    if (getSlotEffectType(selectedSlot) == 7)
+    const int fxType = getSlotEffectType(selectedSlot);
+    if (fxType < 0 || fxType >= AnatomyAudioProcessor::kNumEffects)
+        return;
+
+    const juce::String pre = getPrefix();
+    const juce::Colour accent = (activeRoute == TargetRoute::Transient) ? AnatomyColors::accentTransient :
+                                (activeRoute == TargetRoute::Tonal)     ? AnatomyColors::accentTonal :
+                                (activeRoute == TargetRoute::Layer)     ? AnatomyColors::peach :
+                                                                          AnatomyColors::accentFull;
+
+    auto readRaw = [&](const juce::String& suffix, float fallback = 0.0f) -> float {
+        if (auto* p = proc.apvts.getRawParameterValue(pre + suffix))
+            return p->load(std::memory_order_relaxed);
+        return fallback;
+    };
+
+    if (fxType == 7)
     {
-        const juce::String pre = getPrefix();
-        const float freq   = proc.apvts.getRawParameterValue(pre + "ApFreq")   ? proc.apvts.getRawParameterValue(pre + "ApFreq")->load()   : 200.0f;
-        const int amount   = proc.apvts.getRawParameterValue(pre + "ApAmount") ? juce::roundToInt(proc.apvts.getRawParameterValue(pre + "ApAmount")->load()) : 8;
-        const float pinch  = proc.apvts.getRawParameterValue(pre + "ApPinch")  ? proc.apvts.getRawParameterValue(pre + "ApPinch")->load()  : 0.707f;
-        const int modeIdx  = proc.apvts.getRawParameterValue(pre + "ApMode")   ? juce::roundToInt(proc.apvts.getRawParameterValue(pre + "ApMode")->load()) : 0;
-        const juce::Colour accent = (activeRoute == TargetRoute::Transient) ? AnatomyColors::accentTransient :
-                                    (activeRoute == TargetRoute::Tonal)     ? AnatomyColors::accentTonal :
-                                    (activeRoute == TargetRoute::Layer)     ? AnatomyColors::peach :
-                                                                              AnatomyColors::accentFull;
+        const float freq  = readRaw("ApFreq", 200.0f);
+        const int amount  = juce::roundToInt(readRaw("ApAmount", 8.0f));
+        const float pinch = readRaw("ApPinch", 0.707f);
+        const int modeIdx = juce::roundToInt(readRaw("ApMode", 0.0f));
         apGroupDelayView.setParameters(freq, amount, pinch, modeIdx, accent);
+        return;
     }
+
+    FxMeterDisplay::State st;
+    st.fxType = fxType;
+    st.accent = accent;
+
+    switch (fxType)
+    {
+        case 0: // Saturation
+            st.modeA = juce::roundToInt(readRaw("SatType", 0.0f));
+            st.p[0]  = readRaw("SatDrive", 0.0f);
+            st.p[1]  = readRaw("SatTrim", 0.0f);
+            st.p[2]  = readRaw("SatPre", 20.0f);
+            st.p[3]  = readRaw("SatMix", 0.0f);
+            break;
+        case 1: // BitCrusher
+            st.p[0] = readRaw("BcBits", 16.0f);
+            st.p[1] = readRaw("BcDown", 1.0f);
+            st.p[2] = readRaw("BcJitter", 0.0f);
+            st.p[3] = readRaw("BcMix", 0.0f);
+            break;
+        case 2: // Noise
+            st.modeA = juce::roundToInt(readRaw("NsType", 0.0f));
+            st.p[0]  = readRaw("NsDecay", 100.0f);
+            st.p[1]  = readRaw("NsGain", 0.0f);
+            st.p[2]  = readRaw("NsAttack", 0.0f);
+            st.p[3]  = readRaw("NsBpFreq", 2000.0f);
+            st.p[4]  = readRaw("NsMix", 0.0f);
+            break;
+        case 3: // OTT
+        {
+            st.modeA = selectedOttStage;
+            st.modeB = selectedOttBand;
+            st.flagA = showOttBands;
+            const juce::String sp = (selectedOttStage == 0) ? "Ott" : "Ott2";
+            st.p[0] = readRaw(sp + "LowUp",   1.0f);
+            st.p[1] = readRaw(sp + "MidUp",   1.0f);
+            st.p[2] = readRaw(sp + "HighUp",  1.0f);
+            st.p[3] = readRaw(sp + "LowDown", 1.0f);
+            st.p[4] = readRaw(sp + "MidDown", 1.0f);
+            st.p[5] = readRaw(sp + "HighDown",1.0f);
+            st.p[6] = readRaw(sp + "LowGain", 0.0f);
+            st.p[7] = readRaw(sp + "MidGain", 0.0f);
+            st.p[8] = readRaw(sp + "HighGain",0.0f);
+            st.p[9] = readRaw(sp + "Depth",   0.0f);
+            break;
+        }
+        case 4: // Glue Comp
+            st.p[0] = readRaw("GlueThr", -12.0f);
+            st.p[1] = readRaw("GlueRatio", 4.0f);
+            st.p[2] = readRaw("GlueAtk", 10.0f);
+            st.p[3] = readRaw("GlueRel", 100.0f);
+            st.p[4] = readRaw("GlueMkp", 0.0f);
+            st.p[5] = readRaw("GlueDepth", 0.0f);
+            break;
+        case 5: // Limiter
+            st.modeA = juce::roundToInt(readRaw("LimMode", 0.0f));
+            st.p[0]  = readRaw("LimGain", 0.0f);
+            st.p[1]  = readRaw("LimCeil", -0.1f);
+            st.p[2]  = readRaw("LimMix", 0.0f);
+            break;
+        case 6: // Transient Shaper
+            st.p[0] = readRaw("TsAttack", 0.0f);
+            st.p[1] = readRaw("TsSustain", 0.0f);
+            st.p[2] = readRaw("TsMix", 0.0f);
+            break;
+        default:
+            break;
+    }
+
+    fxMeterDisplay.updateState(st);
 }
 
 void FxRackView::rebuildDetails()
@@ -290,6 +398,7 @@ void FxRackView::rebuildDetails()
     removeChildComponent(&apX4Btn);
     removeChildComponent(&apClipBtn);
     removeChildComponent(&apGroupDelayView);
+    removeChildComponent(&fxMeterDisplay);
 
     int fxType = getSlotEffectType(selectedSlot);
     if (fxType < 0 || fxType >= AnatomyAudioProcessor::kNumEffects)
@@ -575,6 +684,9 @@ void FxRackView::rebuildDetails()
         break;
     }
 
+    if (fxType >= 0 && fxType <= 6)
+        addAndMakeVisible(fxMeterDisplay);
+
     for (const auto& def : knobDefs)
     {
         auto knob = std::make_unique<ValueKnob>();
@@ -583,6 +695,7 @@ void FxRackView::rebuildDetails()
         knob->setColour(juce::Slider::rotarySliderFillColourId, accent);
         knob->setColour(juce::Slider::textBoxTextColourId, AnatomyColors::text);
         knob->setPopupDisplayEnabled(true, true, this);
+        knob->bindDefaultFromParameter(proc.apvts.getParameter(def.id));
         addAndMakeVisible(*knob);
 
         detailAttachments.push_back(std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
@@ -592,8 +705,8 @@ void FxRackView::rebuildDetails()
         auto label = std::make_unique<juce::Label>();
         label->setText(def.label, juce::dontSendNotification);
         label->setJustificationType(juce::Justification::centred);
-        label->setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
-        label->setColour(juce::Label::textColourId, accent.withAlpha(0.9f));
+        label->setFont(AnatomyColors::monoFont(8.8f, true));
+        label->setColour(juce::Label::textColourId, accent.withAlpha(0.92f));
         addAndMakeVisible(*label);
         detailKnobLabels.push_back(std::move(label));
     }
@@ -637,17 +750,25 @@ void FxRackView::layoutDetails()
         x += 86;
     }
 
-    // OTT コントロール配置 (STAGE 1 / STAGE 2 ボタン, PHASE MODE, XO LINK)
+    // OTT コントロール配置 (STAGE 1/2, PHASE MODE, XO LINK, BANDS + L/M/H)
     if (fxType == 3)
     {
-        ottStageBtns[0].setBounds(x, y + 4, 70, 22);
-        ottStageBtns[1].setBounds(x, y + 30, 70, 22);
-        x += 78;
+        ottStageBtns[0].setBounds(x, y + 6, 66, 22);
+        ottStageBtns[1].setBounds(x, y + 32, 66, 22);
+        x += 72;
 
-        ottPhaseModeLabel.setBounds(x, y, 82, 14);
-        ottPhaseModeCombo.setBounds(x, y + 16, 82, 22);
-        ottXoverLinkBtn.setBounds(x, y + 42, 82, 20);
-        x += 90;
+        ottPhaseModeLabel.setBounds(x, y, 76, 14);
+        ottPhaseModeCombo.setBounds(x, y + 15, 76, 21);
+        ottXoverLinkBtn.setBounds(x, y + 40, 76, 20);
+        x += 82;
+
+        ottBandsBtn.setBounds(x, y + 6, 102, 22);
+        if (showOttBands)
+        {
+            for (int i = 0; i < 3; ++i)
+                ottBandSelectBtns[i].setBounds(x + i * 35, y + 32, 32, 22);
+        }
+        x += 108;
     }
 
     // AP_Filter 左側コントロール配置 (×2 / ×4 排他ボタン, SAFETY CLIP)
@@ -660,7 +781,7 @@ void FxRackView::layoutDetails()
     }
 
     // ノブ配置
-    const int knobStep = (fxType == 7) ? 74 : 76;
+    const int knobStep = (fxType == 3) ? 70 : ((fxType == 7) ? 72 : 76);
     for (size_t i = 0; i < detailKnobs.size(); ++i)
     {
         detailKnobLabels[i]->setBounds(x, y, 68, 14);
@@ -668,105 +789,137 @@ void FxRackView::layoutDetails()
         x += knobStep;
     }
 
-    // AP_Filter 右側: 群遅延カーブ表示
+    // 右側: 統一計器ビジュアライザ (全 FX 共通の高さ追従)
+    const int graphX = x + 10;
+    const int graphW = getWidth() - 20 - graphX;
+    const int graphH = std::max(74, getHeight() - (y + 2) - 10);
+
     if (fxType == 7)
     {
-        const int graphX = x + 8;
-        const int graphW = std::max(140, getWidth() - 20 - graphX);
-        apGroupDelayView.setBounds(graphX, y - 1, graphW, 78);
+        apGroupDelayView.setBounds(graphX, y - 1, std::max(140, graphW), graphH);
     }
-
-    // OTT BANDS / Band Selectors
-    if (fxType == 3)
+    else if (fxType >= 0 && fxType <= 6)
     {
-        int btnY = y + 26;
-        int btnX = x + 8;
-        
-        ottBandsBtn.setBounds(btnX, btnY, 60, 22);
-        btnX += 68;
-
-        if (showOttBands)
+        if (graphW >= 120)
         {
-            for (int i = 0; i < 3; ++i)
-            {
-                ottBandSelectBtns[i].setBounds(btnX, btnY, 46, 22);
-                btnX += 50;
-            }
+            const int cappedW = std::min(360, graphW);
+            const int alignedX = getWidth() - 20 - cappedW;
+            fxMeterDisplay.setVisible(true);
+            fxMeterDisplay.setBounds(alignedX, y - 1, cappedW, graphH);
+        }
+        else
+        {
+            fxMeterDisplay.setVisible(false);
         }
     }
 }
 
 void FxRackView::paint(juce::Graphics& g)
 {
-    auto bounds = getLocalBounds().toFloat();
+    const auto bounds = getLocalBounds().toFloat();
 
-    // 背景
-    g.setColour(AnatomyColors::panel);
-    g.fillRoundedRectangle(bounds, 8.0f);
+    const juce::Colour accent = (activeRoute == TargetRoute::Transient) ? AnatomyColors::accentTransient :
+                                (activeRoute == TargetRoute::Tonal)     ? AnatomyColors::accentTonal :
+                                (activeRoute == TargetRoute::Layer)     ? AnatomyColors::peach :
+                                                                          AnatomyColors::accentFull;
 
-    juce::Colour accent = (activeRoute == TargetRoute::Transient) ? AnatomyColors::accentTransient :
-                          (activeRoute == TargetRoute::Tonal)     ? AnatomyColors::accentTonal :
-                          (activeRoute == TargetRoute::Layer)     ? AnatomyColors::peach :
-                                                                     AnatomyColors::accentFull;
-
-    // 外枠
-    g.setColour(AnatomyColors::panelLine);
-    g.drawRoundedRectangle(bounds.reduced(0.5f), 8.0f, 1.0f);
+    // 全体シャーシパネル
+    AnatomyDraw::drawChassisPanel(g, bounds, accent, false, 6.0f);
 
     // 上部ヘッダー部アンダーライン
     g.setColour(AnatomyColors::panelLine);
     g.fillRect(10, kHeaderH + 4, getWidth() - 20, 1);
 
-    // ガイドテキスト
-    g.setFont(juce::Font(juce::FontOptions(10.5f)));
-    g.setColour(AnatomyColors::textDim.withAlpha(0.65f));
-    g.drawText("(Signal flows Slot 1 -> 6, drag headers to reorder)", 420, 6, 400, 20, juce::Justification::centredLeft);
+    // ガイドテキスト (等幅)
+    g.setFont(AnatomyColors::monoFont(8.8f, false));
+    g.setColour(AnatomyColors::textDim.withAlpha(0.75f));
+    g.drawText("MODULAR SIGNAL BUS  //  S01 -> S06  (DRAG HEADERS TO REORDER)",
+               436, 6, std::max(100, getWidth() - 456), 20, juce::Justification::centredRight, true);
 
-    // スロット間の矢印 (>)
-    g.setColour(AnatomyColors::textDim.withAlpha(0.45f));
-    g.setFont(juce::Font(juce::FontOptions(14.0f, juce::Font::bold)));
+    // 通電シグナルバス描画 (スロット間の結線ライン + 方向シェブロンノード)
+    const int availW = getWidth() - 40;
+    const int cardGap = 14;
+    const int cardW = (availW - (kNumSlots - 1) * cardGap) / kNumSlots;
+    const float busY = static_cast<float>(kCardY + kCardH / 2);
+
+    // 最初〜最後のアクティブスロット範囲を求めて通電区間を強調
+    int lastActiveSlot = -1;
+    for (int s = 0; s < kNumSlots; ++s)
+        if (getSlotEffectType(s) >= 0)
+            lastActiveSlot = s;
+
     for (int i = 0; i < kNumSlots - 1; ++i)
     {
-        int cardW = (getWidth() - 40 - (kNumSlots - 1) * 12) / kNumSlots;
-        int arrX = 20 + (i + 1) * cardW + i * 12;
-        g.drawText(">", arrX, kCardY + kCardH / 2 - 10, 12, 20, juce::Justification::centred);
+        const float x0 = static_cast<float>(20 + (i + 1) * cardW + i * cardGap);
+        const float x1 = x0 + static_cast<float>(cardGap);
+        const float cx = (x0 + x1) * 0.5f;
+        const bool energized = (lastActiveSlot > i);
+
+        // 水平結線ライン
+        if (energized)
+        {
+            g.setColour(accent.withAlpha(0.28f));
+            g.drawLine(x0, busY, x1, busY, 4.0f);
+            g.setColour(accent.withAlpha(0.90f));
+            g.drawLine(x0, busY, x1, busY, 1.5f);
+        }
+        else
+        {
+            g.setColour(AnatomyColors::panelLine);
+            g.drawLine(x0, busY, x1, busY, 1.0f);
+        }
+
+        // 中央方向シェブロン
+        juce::Path arrow;
+        arrow.startNewSubPath(cx - 2.2f, busY - 3.6f);
+        arrow.lineTo(cx + 2.4f, busY);
+        arrow.lineTo(cx - 2.2f, busY + 3.6f);
+        g.setColour(energized ? accent.brighter(0.25f) : AnatomyColors::textDim.withAlpha(0.45f));
+        g.strokePath(arrow, juce::PathStrokeType(1.4f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
     }
 
-    // 詳細エリア ヘッダー
+    // 詳細エリア (リセスド編集ベイ背景)
+    const juce::Rectangle<float> detailBay(14.0f, static_cast<float>(kDetailY - 2),
+                                           static_cast<float>(getWidth() - 28),
+                                           static_cast<float>(getHeight() - kDetailY - 6));
+    g.setColour(AnatomyColors::scopeBg.withAlpha(0.42f));
+    g.fillRoundedRectangle(detailBay, 5.0f);
+    g.setColour(AnatomyColors::panelLine.withAlpha(0.75f));
+    g.drawRoundedRectangle(detailBay, 5.0f, 0.8f);
+
+    // 詳細エリアヘッダー
     g.setColour(accent);
-    g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
+    g.setFont(AnatomyColors::monoFont(9.8f, true));
 
     const juce::StringArray typeNames{ "SATURATION", "BITCRUSHER", "NOISE GENERATOR", "OTT MULTIBAND", "GLUE COMPRESSOR", "LIMITER", "TRANSIENT SHAPER", "AP_Filter" };
     int t = getSlotEffectType(selectedSlot);
-    juce::String fxName = (t >= 0 && t < AnatomyAudioProcessor::kNumEffects) ? typeNames[t] : "NONE";
+    juce::String fxName = (t >= 0 && t < AnatomyAudioProcessor::kNumEffects) ? typeNames[t] : "BYPASS / EMPTY";
 
-    g.drawText("DETAILS  -  SLOT " + juce::String(selectedSlot + 1) + "  [" + fxName + "]",
-               20, kDetailY, 600, 16, juce::Justification::centredLeft);
+    g.drawText("INSPECTOR  //  S0" + juce::String(selectedSlot + 1) + "  [" + fxName + "]",
+               22, kDetailY, 560, 16, juce::Justification::centredLeft);
 
     g.setColour(accent.withAlpha(0.35f));
-    g.fillRect(20, kDetailY + 18, getWidth() - 40, 1);
+    g.fillRect(22, kDetailY + 18, getWidth() - 44, 1);
 
     if (t < 0 || t >= AnatomyAudioProcessor::kNumEffects)
     {
-        g.setColour(AnatomyColors::textDim.withAlpha(0.55f));
-        g.setFont(juce::Font(juce::FontOptions(11.5f)));
-        g.drawText("Select an FX type on this slot to edit its parameters.",
-                   20, kDetailY + 36, 500, 20, juce::Justification::centredLeft);
+        g.setColour(AnatomyColors::textDim.withAlpha(0.60f));
+        g.setFont(AnatomyColors::monoFont(10.0f, false));
+        g.drawText("SELECT AN EFFECT MODULE ON SLOT S0" + juce::String(selectedSlot + 1) + " TO EDIT PARAMETERS",
+                   22, kDetailY + 38, getWidth() - 44, 20, juce::Justification::centredLeft);
     }
 }
 
 void FxRackView::resized()
 {
-    // タブボタン: 左上 (4タブ配置: Transient, Tonal, Layer, FullMix)
-    int tabW = 96, tabH = 22, gap = 6;
-    btnTabTransient.setBounds(20, 6, tabW, tabH);
-    btnTabTonal.setBounds(20 + tabW + gap, 6, tabW, tabH);
-    btnTabLayer.setBounds(20 + (tabW + gap) * 2, 6, tabW, tabH);
-    btnTabFullMix.setBounds(20 + (tabW + gap) * 3, 6, tabW, tabH);
+    int tabW = 98, tabH = 21, gap = 5;
+    btnTabTransient.setBounds(20, 5, tabW, tabH);
+    btnTabTonal.setBounds(20 + tabW + gap, 5, tabW, tabH);
+    btnTabLayer.setBounds(20 + (tabW + gap) * 2, 5, tabW, tabH);
+    btnTabFullMix.setBounds(20 + (tabW + gap) * 3, 5, tabW, tabH);
 
-    // 6スロットカード
     int availW = getWidth() - 40;
-    int cardGap = 12;
+    int cardGap = 14;
     int cardW = (availW - (kNumSlots - 1) * cardGap) / kNumSlots;
 
     for (int i = 0; i < kNumSlots; ++i)

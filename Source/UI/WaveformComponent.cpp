@@ -1,6 +1,6 @@
 // ==========================================
 // File: WaveformComponent.cpp
-// 高精度波形描画・PicoSampler式スムーズドラッグ・ゼロクロススナップ・選択枠線
+// 精密オシロスコープ波形描画・HiDPIキャッシュ・ステレオ3層Peak/RMS/輪郭・動的ルーラー・プレイヘッド
 // ==========================================
 #include "WaveformComponent.h"
 #include "../PluginProcessor.h"
@@ -8,9 +8,58 @@
 #include <cmath>
 #include <algorithm>
 
+namespace
+{
+    inline double chooseNiceTimeStepMs(double visibleMs, float widthPx) noexcept
+    {
+        if (visibleMs <= 0.0 || widthPx <= 20.0f) return 100.0;
+        const double targetTickCount = std::max(2.0, static_cast<double>(widthPx) / 78.0);
+        const double rawStep = visibleMs / targetTickCount;
+        static constexpr double kSteps[] = {
+            0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 25.0, 50.0,
+            100.0, 200.0, 250.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0
+        };
+        for (double s : kSteps)
+            if (s >= rawStep) return s;
+        return 10000.0;
+    }
+
+    inline juce::String formatRulerMs(double ms)
+    {
+        if (ms >= 1000.0)
+        {
+            const double sec = ms * 0.001;
+            return (std::abs(sec - std::round(sec)) < 0.05)
+                ? (juce::String(static_cast<int>(std::round(sec))) + "s")
+                : (juce::String(sec, 2) + "s");
+        }
+        if (ms < 10.0 && std::abs(ms - std::round(ms)) > 0.05)
+            return juce::String(ms, 1) + "ms";
+        return juce::String(static_cast<int>(std::round(ms))) + "ms";
+    }
+
+    inline float evalCatmullRom(float p0, float p1, float p2, float p3, float t) noexcept
+    {
+        const float t2 = t * t;
+        const float t3 = t2 * t;
+        return 0.5f * ((2.0f * p1)
+            + (-p0 + p2) * t
+            + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2
+            + (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t3);
+    }
+}
+
 WaveformComponent::WaveformComponent()
 {
     componentRatios.clear();
+}
+
+juce::Colour WaveformComponent::getLaneAccentColour() const noexcept
+{
+    if (laneIndex == 1) return AnatomyColors::accentTransient;
+    if (laneIndex == 2) return AnatomyColors::accentTonal;
+    if (laneIndex == 3) return AnatomyColors::peach;
+    return AnatomyColors::accentFull;
 }
 
 void WaveformComponent::setLaneProperties(AnatomyAudioProcessor& p, int laneIdx) noexcept
@@ -18,6 +67,19 @@ void WaveformComponent::setLaneProperties(AnatomyAudioProcessor& p, int laneIdx)
     const juce::ScopedLock sl(renderLock);
     processor = &p;
     laneIndex = laneIdx;
+}
+
+void WaveformComponent::setPlayheadMs(float ms) noexcept
+{
+    const bool wasActive = (playheadMs >= 0.0f);
+    const bool nowActive = (ms >= 0.0f);
+    if (!wasActive && !nowActive)
+        return;
+    if (wasActive && nowActive && std::abs(playheadMs - ms) < 0.05f)
+        return;
+
+    playheadMs = ms;
+    repaint();
 }
 
 void WaveformComponent::setBuffer(const juce::AudioBuffer<float>& buffer, bool forceAutoFit)
@@ -30,6 +92,8 @@ void WaveformComponent::setBuffer(const juce::AudioBuffer<float>& buffer, bool f
     {
         if (internalBuffer.getNumSamples() != 0 || internalBuffer.getNumChannels() != 0)
             internalBuffer.setSize(0, 0);
+        cachedPeakLinear = 0.0f;
+        cachedPeakDbfs = -100.0f;
         hasInitializedZoom = false;
         zoomLevel = 1.0f;
         viewOffsetMs = 0.0f;
@@ -40,6 +104,21 @@ void WaveformComponent::setBuffer(const juce::AudioBuffer<float>& buffer, bool f
 
     bool isDifferentLength = (internalBuffer.getNumSamples() != numS || internalBuffer.getNumChannels() != numCh);
     internalBuffer.makeCopyOf(buffer);
+
+    // ステレオ両チャンネル最大ピークを1回だけ事前算出
+    float peak = 0.0f;
+    for (int ch = 0; ch < numCh; ++ch)
+    {
+        const float* ptr = internalBuffer.getReadPointer(ch);
+        for (int i = 0; i < numS; ++i)
+        {
+            const float a = std::abs(ptr[i]);
+            if (a > peak) peak = a;
+        }
+    }
+    cachedPeakLinear = peak;
+    cachedPeakDbfs = (peak > 1.0e-5f) ? (20.0f * std::log10(peak)) : -100.0f;
+
     if (isDifferentLength || !hasInitializedZoom || forceAutoFit)
     {
         autoFitToContent();
@@ -65,7 +144,6 @@ void WaveformComponent::autoFitToContent()
     const float* dataL = internalBuffer.getReadPointer(0);
     const float* dataR = (numChannels > 1) ? internalBuffer.getReadPointer(1) : dataL;
 
-    // ステレオ両チャンネルから最大ピークを検出
     float maxPeak = 0.0f;
     int maxPeakSample = 0;
     for (int i = 0; i < numSamples; ++i)
@@ -85,11 +163,10 @@ void WaveformComponent::autoFitToContent()
         return;
     }
 
-    if (laneIndex == 1) // Transient レーン: Time / Hybrid どちらのモードも抽出トランジェント部分を作業しやすい範囲へ自動拡大
+    if (laneIndex == 1)
     {
-        // 約 3ms ブロック単位で有効なトランジェント塊の開始〜終了を検出 (単発ノイズに引っ張られない)
         const int blockSmp = std::max(16, static_cast<int>(0.003 * sampleRate));
-        const float activeThr = maxPeak * 0.04f; // 約 -28 dB (視覚的に明瞭なトランジェント領域)
+        const float activeThr = maxPeak * 0.04f;
 
         int firstBlockStart = -1;
         int lastBlockEnd = -1;
@@ -107,7 +184,6 @@ void WaveformComponent::autoFitToContent()
             }
         }
 
-        // サンプル精度で先頭・末尾を微調整
         int firstSample = (firstBlockStart >= 0) ? firstBlockStart : maxPeakSample;
         int lastSample  = (lastBlockEnd > firstSample) ? (lastBlockEnd - 1) : maxPeakSample;
 
@@ -137,7 +213,6 @@ void WaveformComponent::autoFitToContent()
         const double lastMs  = (static_cast<double>(lastSample) / sampleRate) * 1000.0;
         const double spanMs  = std::max(12.0, lastMs - firstMs);
 
-        // 先頭近傍スタート (5ms未満) は左端 0ms 固定、中盤アタックは前後マージン付きでセンタリング拡大
         const double padLeftMs  = (firstMs < 5.0) ? 0.0 : std::max(8.0, spanMs * 0.14);
         const double padRightMs = std::max(12.0, spanMs * 0.22);
 
@@ -159,7 +234,6 @@ void WaveformComponent::autoFitToContent()
         return;
     }
 
-    // Tonal / FullMix / Layer レーン: 末尾の長い無音をカットして有効区間を見やすくフィット
     const float threshold = maxPeak * 0.008f;
     int lastActiveSample = numSamples - 1;
     for (int i = numSamples - 1; i >= 0; --i)
@@ -184,7 +258,6 @@ void WaveformComponent::autoFitToContent()
 void WaveformComponent::setOffsets(float startMs, float endMs, double sr) noexcept
 {
     const juce::ScopedLock sl(renderLock);
-    // ドラッグ中はタイマーによる古い値の上書き（チラつき・点滅・ガタつき）を完全遮断！
     if (currentDragMode == DragMode::StartMarker || currentDragMode == DragMode::EndMarker)
         return;
 
@@ -261,7 +334,6 @@ float WaveformComponent::findZeroCrossingMs(float targetMs, float magnetPixels) 
     int targetSample = static_cast<int>((targetMs / 1000.0f) * sampleRate);
     targetSample = juce::jlimit(0, numSamples - 1, targetSample);
 
-    // 画面ピクセル距離基準（magnetPixels px）の探索サンプル半径
     double totalMs = (static_cast<double>(numSamples) / sampleRate) * 1000.0;
     double visibleMs = totalMs / static_cast<double>(zoomLevel);
     double msPerPixel = visibleMs / static_cast<double>(std::max(1, getWidth()));
@@ -271,7 +343,6 @@ float WaveformComponent::findZeroCrossingMs(float targetMs, float magnetPixels) 
     int startRange = std::max(0, targetSample - magnetSamples);
     int endRange = std::min(numSamples - 2, targetSample + magnetSamples);
 
-    // 無音または極小振幅時は全サンプルがゼロクロス判定に合致するため探索をバイパス
     float maxAbsInWindow = 0.0f;
     for (int s = startRange; s <= endRange; ++s)
     {
@@ -310,7 +381,7 @@ float WaveformComponent::findZeroCrossingMs(float targetMs, float magnetPixels) 
     return targetMs;
 }
 
-void WaveformComponent::renderWaveformCache()
+void WaveformComponent::renderWaveformCache(float scaleFactor)
 {
     const juce::ScopedLock sl(renderLock);
 
@@ -318,14 +389,16 @@ void WaveformComponent::renderWaveformCache()
     const int h = getHeight();
     if (w <= 0 || h <= 0) return;
 
-    if (cachedWaveformImage.isNull() || cachedWaveformImage.getWidth() != w || cachedWaveformImage.getHeight() != h)
-    {
-        cachedWaveformImage = juce::Image(juce::Image::ARGB, w, h, true);
-    }
+    const float clampedScale = juce::jlimit(1.0f, 3.0f, scaleFactor);
+    const int physW = std::max(1, static_cast<int>(std::round(static_cast<float>(w) * clampedScale)));
+    const int physH = std::max(1, static_cast<int>(std::round(static_cast<float>(h) * clampedScale)));
+
+    if (cachedWaveformImage.isNull() || cachedWaveformImage.getWidth() != physW || cachedWaveformImage.getHeight() != physH)
+        cachedWaveformImage = juce::Image(juce::Image::ARGB, physW, physH, true);
     else
-    {
-        cachedWaveformImage.clear(juce::Rectangle<int>(0, 0, w, h), juce::Colours::transparentBlack);
-    }
+        cachedWaveformImage.clear(juce::Rectangle<int>(0, 0, physW, physH), juce::Colours::transparentBlack);
+
+    cachedScaleFactor = clampedScale;
 
     const int numSamples = internalBuffer.getNumSamples();
     const int numChannels = internalBuffer.getNumChannels();
@@ -336,158 +409,293 @@ void WaveformComponent::renderWaveformCache()
     }
 
     juce::Graphics g(cachedWaveformImage);
-    const float mid = static_cast<float>(h) * 0.5f;
-    const float* data = internalBuffer.getReadPointer(0);
-    double totalMs = (static_cast<double>(numSamples) / sampleRate) * 1000.0;
-    double visibleMs = totalMs / static_cast<double>(zoomLevel);
+    g.addTransform(juce::AffineTransform::scale(clampedScale));
+
+    const float fw = static_cast<float>(w);
+    const float fh = static_cast<float>(h);
+    const float mid = fh * 0.5f;
+    const float ampScale = std::max(4.0f, mid - 5.0f);
+
+    const float* dataL = internalBuffer.getReadPointer(0);
+    const float* dataR = (numChannels > 1) ? internalBuffer.getReadPointer(1) : dataL;
+
+    const double totalMs = (static_cast<double>(numSamples) / sampleRate) * 1000.0;
+    const double visibleMs = totalMs / static_cast<double>(zoomLevel);
 
     int startSampleIdx = static_cast<int>((viewOffsetMs / 1000.0) * sampleRate);
     int endSampleIdx = static_cast<int>(((viewOffsetMs + visibleMs) / 1000.0) * sampleRate);
     startSampleIdx = juce::jlimit(0, numSamples - 1, startSampleIdx);
     endSampleIdx = juce::jlimit(1, numSamples, endSampleIdx);
 
-    int visibleSampleCount = std::max(1, endSampleIdx - startSampleIdx);
-    float samplesPerPixel = static_cast<float>(visibleSampleCount) / static_cast<float>(w);
+    const int visibleSampleCount = std::max(1, endSampleIdx - startSampleIdx);
+    const float samplesPerPixel = static_cast<float>(visibleSampleCount) / fw;
+    const bool isBeforeMode = (processor != nullptr && processor->beforeAfterBypasser.julesIsBeforeBypassed());
+    const juce::Colour waveColour = getLaneAccentColour();
 
-    bool isBeforeMode = (processor != nullptr && processor->beforeAfterBypasser.julesIsBeforeBypassed());
-
-    // 高精度波形描画
     if (samplesPerPixel >= 1.0f)
     {
         if (laneIndex == 0 && !isBeforeMode && !componentRatios.empty())
         {
-            // FullMix 3色（Transient: Mint / Layer: Peach / Tonal: Pink）比率グラデーション加算描画
-            bool hasDualRatios = (componentRatios.size() >= static_cast<size_t>(numSamples * 2));
+            // FullMix 3色 (Transient=Cyan, Layer=Amber, Tonal=Magenta) 高精細ステレオ統合 + クリスプ輪郭
+            const bool hasDualRatios = (componentRatios.size() >= static_cast<size_t>(numSamples * 2));
+            const int cols = physW;
+            const float invScale = 1.0f / clampedScale;
 
-            for (int xPix = 0; xPix < w; ++xPix)
+            juce::Path upperOutline, lowerOutline;
+            for (int col = 0; col < cols; ++col)
             {
-                int s0 = startSampleIdx + static_cast<int>(static_cast<float>(xPix) * samplesPerPixel);
-                int s1 = startSampleIdx + static_cast<int>(static_cast<float>(xPix + 1) * samplesPerPixel);
+                const float xLog = static_cast<float>(col) * invScale;
+                int s0 = startSampleIdx + static_cast<int>((static_cast<double>(col) / static_cast<double>(cols)) * visibleSampleCount);
+                int s1 = startSampleIdx + static_cast<int>((static_cast<double>(col + 1) / static_cast<double>(cols)) * visibleSampleCount);
                 s0 = juce::jlimit(0, numSamples - 1, s0);
                 s1 = juce::jlimit(s0 + 1, numSamples, s1);
 
                 float minV = 0.0f, maxV = 0.0f;
-                float rTrans = hasDualRatios ? componentRatios[s0 * 2] : componentRatios[s0];
-                float rLayer = hasDualRatios ? componentRatios[s0 * 2 + 1] : 0.0f;
+                float sumRTrans = 0.0f, sumRLayer = 0.0f;
+                int rCount = 0;
 
                 for (int s = s0; s < s1; ++s)
                 {
-                    float v = data[s];
-                    if (v < minV) minV = v;
-                    if (v > maxV) maxV = v;
+                    const float vl = dataL[s];
+                    const float vr = dataR[s];
+                    const float hi = std::max(vl, vr);
+                    const float lo = std::min(vl, vr);
+                    if (hi > maxV) maxV = hi;
+                    if (lo < minV) minV = lo;
                 }
 
-                float yTop = mid - maxV * (mid - 2.0f);
-                float yBtm = mid - minV * (mid - 2.0f);
-                if (std::abs(yBtm - yTop) < 1.0f) { yTop = mid - 0.5f; yBtm = mid + 0.5f; }
-
-                float peak = std::max(std::abs(maxV), std::abs(minV));
-                float totalH = peak * (mid - 2.0f);
-                float yTrans = std::min(totalH, totalH * rTrans);
-                float yLayer = std::min(totalH - yTrans, totalH * rLayer);
-
-                // 1. Transient (Mint / Accent - 中心)
-                if (yTrans > 0.4f)
+                // 比率は区間内を軽く平均してバンディングを防止
+                const int step = std::max(1, (s1 - s0) / 8);
+                for (int s = s0; s < s1; s += step)
                 {
-                    g.setColour(AnatomyColors::accentTransient.withAlpha(0.95f));
-                    g.drawVerticalLine(xPix, mid - yTrans, mid + yTrans);
+                    if (hasDualRatios)
+                    {
+                        sumRTrans += componentRatios[static_cast<size_t>(s) * 2];
+                        sumRLayer += componentRatios[static_cast<size_t>(s) * 2 + 1];
+                    }
+                    else if (static_cast<size_t>(s) < componentRatios.size())
+                    {
+                        sumRTrans += componentRatios[static_cast<size_t>(s)];
+                    }
+                    ++rCount;
                 }
+                const float rTrans = (rCount > 0) ? (sumRTrans / static_cast<float>(rCount)) : 0.0f;
+                const float rLayer = (rCount > 0) ? (sumRLayer / static_cast<float>(rCount)) : 0.0f;
 
-                // 2. Layer (Peach - 中間層)
-                if (yLayer > 0.4f)
+                const float yTop = mid - juce::jlimit(-1.05f, 1.05f, maxV) * ampScale;
+                const float yBtm = mid - juce::jlimit(-1.05f, 1.05f, minV) * ampScale;
+                const float peak = std::min(1.05f, std::max(std::abs(maxV), std::abs(minV)));
+                const float totalH = peak * ampScale;
+                const float yTrans = std::min(totalH, totalH * rTrans);
+                const float yLayer = std::min(totalH - yTrans, totalH * rLayer);
+
+                if (col == 0)
                 {
-                    g.setColour(AnatomyColors::peach.withAlpha(0.92f));
-                    g.drawVerticalLine(xPix, mid - (yTrans + yLayer), mid - yTrans);
-                    g.drawVerticalLine(xPix, mid + yTrans, mid + (yTrans + yLayer));
+                    upperOutline.startNewSubPath(xLog, yTop);
+                    lowerOutline.startNewSubPath(xLog, yBtm);
+                }
+                else
+                {
+                    upperOutline.lineTo(xLog, yTop);
+                    lowerOutline.lineTo(xLog, yBtm);
                 }
 
-                // 3. Tonal (Pink / Accent - 外側)
-                float yInner = yTrans + yLayer;
-                g.setColour(AnatomyColors::accentTonal.withAlpha(0.85f));
-                if (yTop < mid - yInner) g.drawVerticalLine(xPix, yTop, mid - yInner);
-                if (yBtm > mid + yInner) g.drawVerticalLine(xPix, mid + yInner, yBtm);
+                const float colW = std::max(0.6f, invScale);
+                if (yTrans > 0.35f)
+                {
+                    g.setColour(AnatomyColors::accentTransient.withAlpha(0.88f));
+                    g.fillRect(xLog, mid - yTrans, colW, yTrans * 2.0f);
+                }
+                if (yLayer > 0.35f)
+                {
+                    g.setColour(AnatomyColors::peach.withAlpha(0.85f));
+                    g.fillRect(xLog, mid - (yTrans + yLayer), colW, yLayer);
+                    g.fillRect(xLog, mid + yTrans, colW, yLayer);
+                }
+                const float yInner = yTrans + yLayer;
+                g.setColour(AnatomyColors::accentTonal.withAlpha(0.75f));
+                if (yTop < mid - yInner)
+                    g.fillRect(xLog, yTop, colW, (mid - yInner) - yTop);
+                if (yBtm > mid + yInner)
+                    g.fillRect(xLog, mid + yInner, colW, yBtm - (mid + yInner));
             }
+
+            // 外郭の繊細なクリスプ輪郭線
+            g.setColour(AnatomyColors::text.withAlpha(0.28f));
+            g.strokePath(upperOutline, juce::PathStrokeType(0.85f));
+            g.strokePath(lowerOutline, juce::PathStrokeType(0.85f));
         }
         else
         {
-            // 単色パステル Min/Max 描画
-            juce::Colour waveColour = (laneIndex == 1) ? AnatomyColors::accentTransient :
-                                      (laneIndex == 2) ? AnatomyColors::accentTonal :
-                                      (laneIndex == 3) ? AnatomyColors::peach :
-                                                         AnatomyColors::accentFull;
+            // ステレオ統合 3 層精密オシロスコープ描画 (Peak 外殻 + RMS コア + 1px クリスプ輪郭)
+            const int cols = std::min(physW, 1800);
+            const float stepX = fw / static_cast<float>(std::max(1, cols - 1));
 
-            for (int xPix = 0; xPix < w; ++xPix)
+            std::vector<float> topY(static_cast<size_t>(cols));
+            std::vector<float> btmY(static_cast<size_t>(cols));
+            std::vector<float> rmsH(static_cast<size_t>(cols));
+
+            for (int col = 0; col < cols; ++col)
             {
-                int s0 = startSampleIdx + static_cast<int>(static_cast<float>(xPix) * samplesPerPixel);
-                int s1 = startSampleIdx + static_cast<int>(static_cast<float>(xPix + 1) * samplesPerPixel);
+                int s0 = startSampleIdx + static_cast<int>((static_cast<double>(col) / static_cast<double>(cols)) * visibleSampleCount);
+                int s1 = startSampleIdx + static_cast<int>((static_cast<double>(col + 1) / static_cast<double>(cols)) * visibleSampleCount);
                 s0 = juce::jlimit(0, numSamples - 1, s0);
                 s1 = juce::jlimit(s0 + 1, numSamples, s1);
 
                 float minV = 0.0f, maxV = 0.0f;
+                double sumSq = 0.0;
+                const int cnt = s1 - s0;
                 for (int s = s0; s < s1; ++s)
                 {
-                    float v = data[s];
-                    if (v < minV) minV = v;
-                    if (v > maxV) maxV = v;
+                    const float vl = dataL[s];
+                    const float vr = dataR[s];
+                    const float hi = std::max(vl, vr);
+                    const float lo = std::min(vl, vr);
+                    if (hi > maxV) maxV = hi;
+                    if (lo < minV) minV = lo;
+                    sumSq += 0.5 * (static_cast<double>(vl) * vl + static_cast<double>(vr) * vr);
                 }
 
-                float yTop = mid - maxV * (mid - 2.0f);
-                float yBtm = mid - minV * (mid - 2.0f);
-                if (std::abs(yBtm - yTop) < 1.0f) yBtm = yTop + 1.0f;
-
-                g.setColour(waveColour.withAlpha(0.35f));
-                g.drawVerticalLine(xPix, yTop - 1.0f, yBtm + 1.0f);
-
-                g.setColour(waveColour.withAlpha(0.95f));
-                g.drawVerticalLine(xPix, yTop, yBtm);
+                const float rms = static_cast<float>(std::sqrt(sumSq / static_cast<double>(std::max(1, cnt))));
+                topY[static_cast<size_t>(col)] = mid - juce::jlimit(-1.05f, 1.05f, maxV) * ampScale;
+                btmY[static_cast<size_t>(col)] = mid - juce::jlimit(-1.05f, 1.05f, minV) * ampScale;
+                rmsH[static_cast<size_t>(col)] = std::min(ampScale, rms * ampScale);
             }
+
+            // 1. Peak 外殻ポリゴン (上下対称グラデーション)
+            juce::Path peakPoly, upperEdge, lowerEdge, rmsPoly;
+            peakPoly.preallocateSpace(cols * 2 + 4);
+            rmsPoly.preallocateSpace(cols * 2 + 4);
+
+            for (int col = 0; col < cols; ++col)
+            {
+                const float xLog = static_cast<float>(col) * stepX;
+                const float yt = topY[static_cast<size_t>(col)];
+                const float yb = btmY[static_cast<size_t>(col)];
+                const float yr = mid - rmsH[static_cast<size_t>(col)];
+                if (col == 0)
+                {
+                    peakPoly.startNewSubPath(xLog, yt);
+                    upperEdge.startNewSubPath(xLog, yt);
+                    lowerEdge.startNewSubPath(xLog, yb);
+                    rmsPoly.startNewSubPath(xLog, yr);
+                }
+                else
+                {
+                    peakPoly.lineTo(xLog, yt);
+                    upperEdge.lineTo(xLog, yt);
+                    lowerEdge.lineTo(xLog, yb);
+                    rmsPoly.lineTo(xLog, yr);
+                }
+            }
+            for (int col = cols - 1; col >= 0; --col)
+            {
+                const float xLog = static_cast<float>(col) * stepX;
+                peakPoly.lineTo(xLog, btmY[static_cast<size_t>(col)]);
+                rmsPoly.lineTo(xLog, mid + rmsH[static_cast<size_t>(col)]);
+            }
+            peakPoly.closeSubPath();
+            rmsPoly.closeSubPath();
+
+            // Peak 塗り
+            juce::ColourGradient peakGrad(waveColour.withAlpha(0.42f), 0.0f, 0.0f,
+                                          waveColour.withAlpha(0.42f), 0.0f, fh, false);
+            peakGrad.addColour(0.5, waveColour.withAlpha(0.18f));
+            g.setGradientFill(peakGrad);
+            g.fillPath(peakPoly);
+
+            // 2. RMS コア塗り (音の密度・エネルギー芯)
+            juce::ColourGradient rmsGrad(waveColour.brighter(0.18f).withAlpha(0.68f), 0.0f, mid - ampScale * 0.5f,
+                                         waveColour.brighter(0.18f).withAlpha(0.68f), 0.0f, mid + ampScale * 0.5f, false);
+            rmsGrad.addColour(0.5, waveColour.brighter(0.35f).withAlpha(0.84f));
+            g.setGradientFill(rmsGrad);
+            g.fillPath(rmsPoly);
+
+            // 3. クリスプ 1px 上下輪郭線 (計測器シャープネス)
+            g.setColour(waveColour.brighter(0.25f).withAlpha(0.95f));
+            g.strokePath(upperEdge, juce::PathStrokeType(1.05f));
+            g.strokePath(lowerEdge, juce::PathStrokeType(1.05f));
         }
     }
     else
     {
-        // 極限ズーム時: サンプル点補間 ＆ ドット（●）描画
-        juce::Colour waveColour = (laneIndex == 1) ? AnatomyColors::accentTransient :
-                                  (laneIndex == 2) ? AnatomyColors::accentTonal :
-                                  (laneIndex == 3) ? AnatomyColors::peach :
-                                                     AnatomyColors::accentFull;
+        // 極限ズーム時: Catmull-Rom スプライン連続波形 + サンプルドット + 微細エリアフィル
+        auto sampleMono = [&](int idx) noexcept -> float {
+            const int ci = juce::jlimit(0, numSamples - 1, idx);
+            return (numChannels > 1) ? (0.5f * (dataL[ci] + dataR[ci])) : dataL[ci];
+        };
 
-        juce::Path p;
-        bool pathStarted = false;
+        juce::Path curvePath, fillPath;
+        bool started = false;
+        constexpr int kSubDiv = 6;
 
-        for (int s = startSampleIdx; s < endSampleIdx; ++s)
+        const int sBegin = std::max(0, startSampleIdx - 1);
+        const int sEnd   = std::min(numSamples - 1, endSampleIdx + 1);
+
+        for (int s = sBegin; s < sEnd; ++s)
         {
-            double ms = (static_cast<double>(s) / sampleRate) * 1000.0;
-            float sx = getXFromMs(static_cast<float>(ms));
-            float sy = mid - data[s] * (mid - 2.0f);
+            const float p0 = sampleMono(s - 1);
+            const float p1 = sampleMono(s);
+            const float p2 = sampleMono(s + 1);
+            const float p3 = sampleMono(s + 2);
 
-            if (!pathStarted)
+            for (int k = 0; k < kSubDiv; ++k)
             {
-                p.startNewSubPath(sx, sy);
-                pathStarted = true;
-            }
-            else
-            {
-                p.lineTo(sx, sy);
+                const float t = static_cast<float>(k) / static_cast<float>(kSubDiv);
+                const double sFrac = static_cast<double>(s) + static_cast<double>(t);
+                const float sx = getXFromMs(static_cast<float>((sFrac / sampleRate) * 1000.0));
+                const float v  = juce::jlimit(-1.08f, 1.08f, evalCatmullRom(p0, p1, p2, p3, t));
+                const float sy = mid - v * ampScale;
+
+                if (!started)
+                {
+                    curvePath.startNewSubPath(sx, sy);
+                    fillPath.startNewSubPath(sx, mid);
+                    fillPath.lineTo(sx, sy);
+                    started = true;
+                }
+                else
+                {
+                    curvePath.lineTo(sx, sy);
+                    fillPath.lineTo(sx, sy);
+                }
             }
         }
 
-        g.setColour(waveColour.withAlpha(0.3f));
-        g.strokePath(p, juce::PathStrokeType(2.5f));
-        g.setColour(waveColour.withAlpha(0.95f));
-        g.strokePath(p, juce::PathStrokeType(1.4f));
-
-        for (int s = startSampleIdx; s < endSampleIdx; ++s)
+        if (started)
         {
-            double ms = (static_cast<double>(s) / sampleRate) * 1000.0;
-            float sx = getXFromMs(static_cast<float>(ms));
-            float sy = mid - data[s] * (mid - 2.0f);
+            const float lastX = getXFromMs(static_cast<float>((static_cast<double>(sEnd) / sampleRate) * 1000.0));
+            const float lastY = mid - juce::jlimit(-1.08f, 1.08f, sampleMono(sEnd)) * ampScale;
+            curvePath.lineTo(lastX, lastY);
+            fillPath.lineTo(lastX, lastY);
+            fillPath.lineTo(lastX, mid);
+            fillPath.closeSubPath();
 
-            if (sx >= -5.0f && sx <= static_cast<float>(w) + 5.0f)
+            g.setColour(waveColour.withAlpha(0.14f));
+            g.fillPath(fillPath);
+
+            g.setColour(waveColour.withAlpha(0.28f));
+            g.strokePath(curvePath, juce::PathStrokeType(3.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+            g.setColour(waveColour.brighter(0.20f));
+            g.strokePath(curvePath, juce::PathStrokeType(1.45f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        // 離散サンプル点ドット (十分に疎なときのみ描画)
+        const float pxPerSample = fw / static_cast<float>(std::max(1, visibleSampleCount));
+        if (pxPerSample >= 5.0f)
+        {
+            for (int s = startSampleIdx; s < endSampleIdx; ++s)
             {
-                g.setColour(waveColour);
-                g.fillEllipse(sx - 2.5f, sy - 2.5f, 5.0f, 5.0f);
-                g.setColour(juce::Colours::white.withAlpha(0.8f));
-                g.fillEllipse(sx - 1.0f, sy - 1.0f, 2.0f, 2.0f);
+                const float sx = getXFromMs(static_cast<float>((static_cast<double>(s) / sampleRate) * 1000.0));
+                const float sy = mid - sampleMono(s) * ampScale;
+                if (sx >= -4.0f && sx <= fw + 4.0f)
+                {
+                    g.setColour(waveColour);
+                    g.fillEllipse(sx - 2.2f, sy - 2.2f, 4.4f, 4.4f);
+                    g.setColour(juce::Colours::white.withAlpha(0.92f));
+                    g.fillEllipse(sx - 0.9f, sy - 0.9f, 1.8f, 1.8f);
+                }
             }
         }
     }
@@ -499,286 +707,406 @@ void WaveformComponent::paint(juce::Graphics& g)
 {
     const juce::ScopedLock sl(renderLock);
 
-    auto bounds = getLocalBounds().toFloat();
+    const auto bounds = getLocalBounds().toFloat();
     const float w = bounds.getWidth();
     const float h = bounds.getHeight();
     const float mid = h * 0.5f;
+    const float ampScale = std::max(4.0f, mid - 5.0f);
+    const juce::Colour laneAccent = getLaneAccentColour();
 
-    // 1. 背景描画
-    g.setColour(AnatomyColors::panel.darker(0.35f));
-    g.fillRoundedRectangle(bounds, 6.0f);
+    // 1. リセスド・オシロスコープ槽背景
+    AnatomyDraw::drawRecessedWell(g, bounds, 5.0f);
 
-    // 2. 微細グリッド
-    g.setColour(AnatomyColors::grid.withAlpha(0.6f));
-    g.drawHorizontalLine(static_cast<int>(mid), 0.0f, w);
+    // 2. dB アンプグリッド (0, ±6dB, ±12dB)
+    const float y6Top  = mid - 0.50f * ampScale;
+    const float y6Btm  = mid + 0.50f * ampScale;
+    const float y12Top = mid - 0.25f * ampScale;
+    const float y12Btm = mid + 0.25f * ampScale;
 
-    for (float gx = 40.0f; gx < w; gx += 50.0f)
-        g.drawVerticalLine(static_cast<int>(gx), 0.0f, h);
+    g.setColour(AnatomyColors::grid.withAlpha(0.45f));
+    g.drawHorizontalLine(static_cast<int>(y12Top), 2.0f, w - 2.0f);
+    g.drawHorizontalLine(static_cast<int>(y12Btm), 2.0f, w - 2.0f);
+
+    g.setColour(AnatomyColors::grid.withAlpha(0.80f));
+    {
+        const float dash[2] = { 3.0f, 4.0f };
+        g.drawDashedLine(juce::Line<float>(2.0f, y6Top, w - 2.0f, y6Top), dash, 2, 0.75f);
+        g.drawDashedLine(juce::Line<float>(2.0f, y6Btm, w - 2.0f, y6Btm), dash, 2, 0.75f);
+    }
+
+    // 中心ゼロライン
+    g.setColour(AnatomyColors::text.withAlpha(0.14f));
+    g.drawHorizontalLine(static_cast<int>(mid), 2.0f, w - 2.0f);
 
     const int numSamples = internalBuffer.getNumSamples();
     const int numChannels = internalBuffer.getNumChannels();
     if (numSamples == 0 || numChannels == 0 || w <= 0.0f || h <= 0.0f || sampleRate <= 0.0)
     {
-        g.setColour(AnatomyColors::textDim.withAlpha(0.4f));
-        g.setFont(juce::Font(juce::FontOptions(12.0f)));
-        g.drawText("Drag & Drop WAV Audio File Here", getLocalBounds(), juce::Justification::centred, false);
+        AnatomyDraw::drawCornerReticles(g, bounds.reduced(5.0f), laneAccent.withAlpha(0.28f), 6.0f);
+        g.setColour(AnatomyColors::textDim.withAlpha(0.55f));
+        g.setFont(AnatomyColors::monoFont(10.5f, false));
+        const juce::String emptyMsg = (laneIndex == 0)
+            ? "DROP AUDIO SAMPLE  |  WAV / AIFF / FLAC / MP3"
+            : "NO SIGNAL  -  DROP SAMPLE OR BROWSE";
+        g.drawText(emptyMsg, getLocalBounds(), juce::Justification::centred, false);
 
-        g.setColour(isSelected ? (laneIndex == 0 ? AnatomyColors::accentFull : (laneIndex == 1 ? AnatomyColors::accentTransient : (laneIndex == 2 ? AnatomyColors::accentTonal : AnatomyColors::peach))) : AnatomyColors::panelLine);
-        g.drawRoundedRectangle(bounds.reduced(0.5f), 6.0f, isSelected ? 1.5f : 1.0f);
+        g.setColour(isSelected ? laneAccent.withAlpha(0.75f) : AnatomyColors::panelLine);
+        g.drawRoundedRectangle(bounds.reduced(0.5f), 5.0f, isSelected ? 1.25f : 1.0f);
         return;
     }
 
-    double totalMs = (sampleRate > 0.0) ? (static_cast<double>(numSamples) / sampleRate) * 1000.0 : 0.0;
-    double visibleMs = (zoomLevel > 0.0f) ? totalMs / static_cast<double>(zoomLevel) : totalMs;
+    const double totalMs = (static_cast<double>(numSamples) / sampleRate) * 1000.0;
+    const double visibleMs = (zoomLevel > 0.0f) ? totalMs / static_cast<double>(zoomLevel) : totalMs;
 
-    // 3. 高精度波形描画（オフスクリーンキャッシュからの超高速転送）
-    if (needsWaveformCacheUpdate || cachedWaveformImage.isNull() ||
-        cachedWaveformImage.getWidth() != static_cast<int>(w) ||
-        cachedWaveformImage.getHeight() != static_cast<int>(h))
+    // 3. 動的タイムルーラー (ズーム倍率に連動した ms グリッド線)
+    const double stepMs = chooseNiceTimeStepMs(visibleMs, w);
+    const double firstTickMs = std::ceil(static_cast<double>(viewOffsetMs) / stepMs) * stepMs;
+    const float rulerY = (zoomLevel > 1.05f) ? (h - 17.5f) : (h - 11.5f);
+
+    g.setFont(AnatomyColors::monoFont(8.0f, false));
+    for (double tMs = firstTickMs; tMs <= static_cast<double>(viewOffsetMs) + visibleMs + stepMs * 0.1; tMs += stepMs)
     {
-        renderWaveformCache();
+        const float gx = getXFromMs(static_cast<float>(tMs));
+        if (gx < 2.0f || gx > w - 2.0f) continue;
+
+        g.setColour(AnatomyColors::grid.withAlpha(0.65f));
+        g.drawVerticalLine(static_cast<int>(std::round(gx)), 2.0f, h - 2.0f);
+
+        if (gx < w - 38.0f && gx > 24.0f)
+        {
+            g.setColour(AnatomyColors::textDim.withAlpha(0.52f));
+            g.drawText(formatRulerMs(tMs), static_cast<int>(gx) + 2, static_cast<int>(rulerY), 44, 10,
+                       juce::Justification::centredLeft, false);
+        }
+    }
+
+    // 左端 dB 刻印
+    if (h >= 72.0f)
+    {
+        g.setFont(AnatomyColors::monoFont(7.6f, false));
+        g.setColour(AnatomyColors::textDim.withAlpha(0.42f));
+        g.drawText("-6", 4, static_cast<int>(y6Top) - 5, 18, 10, juce::Justification::centredLeft, false);
+        g.drawText("0",  4, static_cast<int>(mid) - 5, 12, 10, juce::Justification::centredLeft, false);
+    }
+
+    // 4. HiDPI 物理ピクセル解像度波形キャッシュ描画
+    const float scaleFactor = juce::jlimit(1.0f, 3.0f, static_cast<float>(g.getInternalContext().getPhysicalPixelScaleFactor()));
+    const int expectedPhysW = std::max(1, static_cast<int>(std::round(w * scaleFactor)));
+    const int expectedPhysH = std::max(1, static_cast<int>(std::round(h * scaleFactor)));
+
+    if (needsWaveformCacheUpdate || cachedWaveformImage.isNull()
+        || cachedWaveformImage.getWidth() != expectedPhysW
+        || cachedWaveformImage.getHeight() != expectedPhysH
+        || std::abs(cachedScaleFactor - scaleFactor) > 0.05f)
+    {
+        renderWaveformCache(scaleFactor);
     }
 
     if (!cachedWaveformImage.isNull())
     {
-        g.drawImageAt(cachedWaveformImage, 0, 0);
+        g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
+        g.drawImage(cachedWaveformImage, bounds, juce::RectanglePlacement::stretchToFit);
     }
 
-    // 4. Start / End トリミングマスク ＆ フェードイン・フェードアウト描画（全レーン共通）
+    // 5. Start / End トリミングマスク & フェードカーブ描画
     if (endOffsetMs > 0.0f)
     {
-        float startX = getXFromMs(startOffsetMs);
-        float endX = getXFromMs(endOffsetMs);
+        const float startX = getXFromMs(startOffsetMs);
+        const float endX = getXFromMs(endOffsetMs);
+        const float drawEndX = std::min(w - 2.0f, endX);
 
         // 範囲外ダークマスク
-        g.setColour(juce::Colours::black.withAlpha(0.6f));
+        g.setColour(juce::Colours::black.withAlpha(0.62f));
         if (startX > 0.0f) g.fillRect(0.0f, 0.0f, std::min(w, startX), h);
         if (endX < w)      g.fillRect(std::max(0.0f, endX), 0.0f, w - std::max(0.0f, endX), h);
 
         // ── FadeIn 描画 ──
         if (fadeInMs > 0.1f)
         {
-            float fInEndX = getXFromMs(startOffsetMs + fadeInMs);
-            float fInStartX = std::max(0.0f, startX);
-            float fInW = fInEndX - fInStartX;
-            float denomIn = fInEndX - startX;
+            const float fInEndX = getXFromMs(startOffsetMs + fadeInMs);
+            const float fInStartX = std::max(0.0f, startX);
+            const float fInW = fInEndX - fInStartX;
+            const float denomIn = fInEndX - startX;
 
             if (fInW > 1.0f && denomIn > 0.5f)
             {
-                juce::Path fadeArea;
+                juce::Path fadeArea, fadeLine;
                 fadeArea.startNewSubPath(fInStartX, 0.0f);
+                fadeLine.startNewSubPath(fInStartX, h);
                 for (float fx = fInStartX; fx <= fInEndX; fx += 2.0f)
                 {
-                    float prog = juce::jlimit(0.0f, 1.0f, (fx - startX) / denomIn);
-                    float gain = calculateFadeGain(prog, fadeInTension);
-                    float curH = h * (1.0f - gain);
-                    fadeArea.lineTo(fx, curH);
+                    const float prog = juce::jlimit(0.0f, 1.0f, (fx - startX) / denomIn);
+                    const float gain = calculateFadeGain(prog, fadeInTension);
+                    fadeArea.lineTo(fx, h * (1.0f - gain));
+                    fadeLine.lineTo(fx, h - gain * (h - 4.0f));
                 }
                 fadeArea.lineTo(fInEndX, 0.0f);
                 fadeArea.closeSubPath();
 
-                g.setColour(AnatomyColors::peach.withAlpha(0.18f));
+                g.setColour(AnatomyColors::peach.withAlpha(0.16f));
                 g.fillPath(fadeArea);
 
-                juce::Path fadeLine;
-                fadeLine.startNewSubPath(fInStartX, h);
-                for (float fx = fInStartX; fx <= fInEndX; fx += 2.0f)
-                {
-                    float prog = juce::jlimit(0.0f, 1.0f, (fx - startX) / denomIn);
-                    float gain = calculateFadeGain(prog, fadeInTension);
-                    fadeLine.lineTo(fx, h - gain * (h - 4.0f));
-                }
-                g.setColour(AnatomyColors::peach.withAlpha(0.9f));
-                g.strokePath(fadeLine, juce::PathStrokeType(1.6f));
+                g.setColour(AnatomyColors::peach.withAlpha(0.92f));
+                g.strokePath(fadeLine, juce::PathStrokeType(1.5f));
 
-                // FadeIn テンションハンドル (カーブ中央 ●)
-                float midX = (fInStartX + fInEndX) * 0.5f;
-                float midGain = calculateFadeGain(0.5f, fadeInTension);
-                float midY = h - midGain * (h - 4.0f);
+                // テンションハンドル
+                const float midX = (fInStartX + fInEndX) * 0.5f;
+                const float midY = h - calculateFadeGain(0.5f, fadeInTension) * (h - 4.0f);
+                g.setColour(AnatomyColors::scopeBg);
+                g.fillEllipse(midX - 4.0f, midY - 4.0f, 8.0f, 8.0f);
                 g.setColour(AnatomyColors::peach);
-                g.fillEllipse(midX - 3.5f, midY - 3.5f, 7.0f, 7.0f);
-                g.setColour(juce::Colours::white);
+                g.drawEllipse(midX - 3.5f, midY - 3.5f, 7.0f, 7.0f, 1.4f);
                 g.fillEllipse(midX - 1.5f, midY - 1.5f, 3.0f, 3.0f);
 
-                // FadeIn ハンドル (真ん中 y=mid の ● 表示)
+                // FadeIn 長さハンドル
+                g.setColour(AnatomyColors::scopeBg);
+                g.fillEllipse(fInEndX - 5.0f, mid - 5.0f, 10.0f, 10.0f);
                 g.setColour(AnatomyColors::peach);
-                g.fillEllipse(fInEndX - 4.5f, mid - 4.5f, 9.0f, 9.0f);
+                g.drawEllipse(fInEndX - 4.2f, mid - 4.2f, 8.4f, 8.4f, 1.5f);
                 g.setColour(juce::Colours::white);
-                g.fillEllipse(fInEndX - 2.0f, mid - 2.0f, 4.0f, 4.0f);
+                g.fillEllipse(fInEndX - 1.8f, mid - 1.8f, 3.6f, 3.6f);
             }
         }
-        else
+        else if (startX >= 0.0f && startX <= w)
         {
-            float fInX = getXFromMs(startOffsetMs);
-            if (fInX >= 0.0f && fInX <= w)
-            {
-                g.setColour(AnatomyColors::peach);
-                g.fillEllipse(fInX + 2.0f, mid - 4.5f, 9.0f, 9.0f);
-                g.setColour(juce::Colours::white);
-                g.fillEllipse(fInX + 4.5f, mid - 2.0f, 4.0f, 4.0f);
-            }
+            g.setColour(AnatomyColors::scopeBg);
+            g.fillEllipse(startX + 1.5f, mid - 4.8f, 9.6f, 9.6f);
+            g.setColour(AnatomyColors::peach.withAlpha(0.85f));
+            g.drawEllipse(startX + 2.3f, mid - 4.0f, 8.0f, 8.0f, 1.3f);
+            g.setColour(juce::Colours::white);
+            g.fillEllipse(startX + 4.8f, mid - 1.5f, 3.0f, 3.0f);
         }
 
         // ── FadeOut 描画 ──
         if (fadeOutMs > 0.1f)
         {
-            float fOutStartX = getXFromMs(endOffsetMs - fadeOutMs);
-            float fOutEndX = std::min(w, endX);
-            float fOutW = fOutEndX - fOutStartX;
-            float denomOut = endX - fOutStartX;
+            const float fOutStartX = getXFromMs(endOffsetMs - fadeOutMs);
+            const float fOutEndX = std::min(w, endX);
+            const float fOutW = fOutEndX - fOutStartX;
+            const float denomOut = endX - fOutStartX;
 
             if (fOutW > 1.0f && denomOut > 0.5f)
             {
-                juce::Path fadeArea;
+                juce::Path fadeArea, fadeLine;
                 fadeArea.startNewSubPath(fOutStartX, 0.0f);
+                fadeLine.startNewSubPath(fOutStartX, 4.0f);
                 for (float fx = fOutStartX; fx <= fOutEndX; fx += 2.0f)
                 {
-                    float prog = juce::jlimit(0.0f, 1.0f, (endX - fx) / denomOut);
-                    float gain = calculateFadeGain(prog, fadeOutTension);
-                    float curH = h * (1.0f - gain);
-                    fadeArea.lineTo(fx, curH);
+                    const float prog = juce::jlimit(0.0f, 1.0f, (endX - fx) / denomOut);
+                    const float gain = calculateFadeGain(prog, fadeOutTension);
+                    fadeArea.lineTo(fx, h * (1.0f - gain));
+                    fadeLine.lineTo(fx, h - gain * (h - 4.0f));
                 }
                 fadeArea.lineTo(fOutEndX, 0.0f);
                 fadeArea.closeSubPath();
 
-                g.setColour(AnatomyColors::rose.withAlpha(0.18f));
+                g.setColour(AnatomyColors::rose.withAlpha(0.16f));
                 g.fillPath(fadeArea);
 
-                juce::Path fadeLine;
-                fadeLine.startNewSubPath(fOutStartX, 4.0f);
-                for (float fx = fOutStartX; fx <= fOutEndX; fx += 2.0f)
-                {
-                    float prog = juce::jlimit(0.0f, 1.0f, (endX - fx) / denomOut);
-                    float gain = calculateFadeGain(prog, fadeOutTension);
-                    fadeLine.lineTo(fx, h - gain * (h - 4.0f));
-                }
-                g.setColour(AnatomyColors::rose.withAlpha(0.9f));
-                g.strokePath(fadeLine, juce::PathStrokeType(1.6f));
+                g.setColour(AnatomyColors::rose.withAlpha(0.92f));
+                g.strokePath(fadeLine, juce::PathStrokeType(1.5f));
 
-                // FadeOut テンションハンドル (カーブ中央 ●)
-                float midX = (fOutStartX + fOutEndX) * 0.5f;
-                float midGain = calculateFadeGain(0.5f, fadeOutTension);
-                float midY = h - midGain * (h - 4.0f);
+                const float midX = (fOutStartX + fOutEndX) * 0.5f;
+                const float midY = h - calculateFadeGain(0.5f, fadeOutTension) * (h - 4.0f);
+                g.setColour(AnatomyColors::scopeBg);
+                g.fillEllipse(midX - 4.0f, midY - 4.0f, 8.0f, 8.0f);
                 g.setColour(AnatomyColors::rose);
-                g.fillEllipse(midX - 3.5f, midY - 3.5f, 7.0f, 7.0f);
-                g.setColour(juce::Colours::white);
+                g.drawEllipse(midX - 3.5f, midY - 3.5f, 7.0f, 7.0f, 1.4f);
                 g.fillEllipse(midX - 1.5f, midY - 1.5f, 3.0f, 3.0f);
 
-                // FadeOut ハンドル (真ん中 y=mid の ● 表示)
+                g.setColour(AnatomyColors::scopeBg);
+                g.fillEllipse(fOutStartX - 5.0f, mid - 5.0f, 10.0f, 10.0f);
                 g.setColour(AnatomyColors::rose);
-                g.fillEllipse(fOutStartX - 4.5f, mid - 4.5f, 9.0f, 9.0f);
+                g.drawEllipse(fOutStartX - 4.2f, mid - 4.2f, 8.4f, 8.4f, 1.5f);
                 g.setColour(juce::Colours::white);
-                g.fillEllipse(fOutStartX - 2.0f, mid - 2.0f, 4.0f, 4.0f);
+                g.fillEllipse(fOutStartX - 1.8f, mid - 1.8f, 3.6f, 3.6f);
             }
+        }
+        else if (drawEndX >= 0.0f && drawEndX <= w)
+        {
+            g.setColour(AnatomyColors::scopeBg);
+            g.fillEllipse(drawEndX - 11.1f, mid - 4.8f, 9.6f, 9.6f);
+            g.setColour(AnatomyColors::rose.withAlpha(0.85f));
+            g.drawEllipse(drawEndX - 10.3f, mid - 4.0f, 8.0f, 8.0f, 1.3f);
+            g.setColour(juce::Colours::white);
+            g.fillEllipse(drawEndX - 7.8f, mid - 1.5f, 3.0f, 3.0f);
+        }
+
+        // ── START マーカー ──
+        if (startX >= -5.0f && startX <= w + 5.0f)
+        {
+            const bool activeDrag = (currentDragMode == DragMode::StartMarker);
+            g.setColour(activeDrag ? laneAccent : juce::Colours::white.withAlpha(0.68f));
+            g.drawLine(startX, 11.0f, startX, h, activeDrag ? 1.5f : 1.0f);
+
+            juce::Path tri;
+            tri.startNewSubPath(startX, 1.0f);
+            tri.lineTo(startX + 9.5f, 6.0f);
+            tri.lineTo(startX, 11.0f);
+            tri.closeSubPath();
+
+            g.setColour(juce::Colours::black.withAlpha(0.65f));
+            g.strokePath(tri, juce::PathStrokeType(2.2f));
+            g.setColour(activeDrag ? laneAccent : juce::Colours::white);
+            g.fillPath(tri);
+
+            if (isSnappedToZeroCrossing && activeDrag)
+            {
+                g.setColour(AnatomyColors::mint);
+                g.drawEllipse(startX - 5.0f, mid - 5.0f, 10.0f, 10.0f, 1.5f);
+            }
+        }
+
+        // ── END マーカー ──
+        if (drawEndX >= -5.0f && drawEndX <= w + 5.0f)
+        {
+            const bool activeDrag = (currentDragMode == DragMode::EndMarker);
+            g.setColour(activeDrag ? laneAccent : juce::Colours::white.withAlpha(0.68f));
+            g.drawLine(drawEndX, 11.0f, drawEndX, h, activeDrag ? 1.5f : 1.0f);
+
+            juce::Path tri;
+            tri.startNewSubPath(drawEndX, 1.0f);
+            tri.lineTo(drawEndX - 9.5f, 6.0f);
+            tri.lineTo(drawEndX, 11.0f);
+            tri.closeSubPath();
+
+            g.setColour(juce::Colours::black.withAlpha(0.65f));
+            g.strokePath(tri, juce::PathStrokeType(2.2f));
+            g.setColour(activeDrag ? laneAccent : juce::Colours::white);
+            g.fillPath(tri);
+
+            if (isSnappedToZeroCrossing && activeDrag)
+            {
+                g.setColour(AnatomyColors::mint);
+                g.drawEllipse(drawEndX - 5.0f, mid - 5.0f, 10.0f, 10.0f, 1.5f);
+            }
+        }
+    }
+
+    // 6. リアルタイム・プレイヘッドレーザー (6B)
+    if (playheadMs >= 0.0f)
+    {
+        const float px = getXFromMs(playheadMs);
+        if (px >= -2.0f && px <= w + 2.0f)
+        {
+            // 左向きレーザー残像グラデーション
+            const float trailW = 14.0f;
+            juce::ColourGradient trail(laneAccent.withAlpha(0.0f), px - trailW, 0.0f,
+                                       laneAccent.withAlpha(0.32f), px, 0.0f, false);
+            g.setGradientFill(trail);
+            g.fillRect(px - trailW, 1.0f, trailW, h - 2.0f);
+
+            // コアレーザー線
+            g.setColour(juce::Colours::white.withAlpha(0.95f));
+            g.drawLine(px, 1.0f, px, h - 1.0f, 1.4f);
+
+            // 上端マーカー
+            g.setColour(laneAccent);
+            g.fillEllipse(px - 2.5f, 2.0f, 5.0f, 5.0f);
+        }
+    }
+
+    // 7. ホバー極細クロスヘア (非ドラッグ時)
+    if (currentDragMode == DragMode::None && hoverMouseX >= 2.0f && hoverMouseX <= w - 2.0f)
+    {
+        g.setColour(AnatomyColors::text.withAlpha(0.18f));
+        const float dash[2] = { 2.0f, 3.0f };
+        g.drawDashedLine(juce::Line<float>(hoverMouseX, 2.0f, hoverMouseX, h - 2.0f), dash, 2, 0.8f);
+    }
+
+    // 8. 拡大時の最下部スクロールバー
+    if (zoomLevel > 1.05f)
+    {
+        const float sbH = 4.5f;
+        const float sbY = h - sbH - 1.5f;
+        g.setColour(AnatomyColors::knobTrack.withAlpha(0.55f));
+        g.fillRoundedRectangle(3.0f, sbY, w - 6.0f, sbH, 2.0f);
+
+        float thumbW = std::max(18.0f, static_cast<float>((visibleMs / totalMs) * (w - 6.0f)));
+        float thumbX = 3.0f + static_cast<float>((viewOffsetMs / totalMs) * (w - 6.0f));
+        thumbX = juce::jlimit(3.0f, w - 3.0f - thumbW, thumbX);
+
+        g.setColour(laneAccent.withAlpha(currentDragMode == DragMode::ScrollBarThumb ? 0.95f : 0.72f));
+        g.fillRoundedRectangle(thumbX, sbY, thumbW, sbH, 2.0f);
+    }
+
+    // 9. テレメトリ HUD (ドラッグ時は精密オーバーレイ、通常時は右上マイクロバッジ)
+    if (currentDragMode == DragMode::StartMarker || currentDragMode == DragMode::EndMarker
+        || currentDragMode == DragMode::FadeInHandle || currentDragMode == DragMode::FadeOutHandle
+        || currentDragMode == DragMode::FadeInTension || currentDragMode == DragMode::FadeOutTension)
+    {
+        juce::String hudText;
+        if (currentDragMode == DragMode::StartMarker || currentDragMode == DragMode::EndMarker)
+        {
+            const float selLen = std::max(0.0f, endOffsetMs - startOffsetMs);
+            hudText = "IN " + juce::String(startOffsetMs, 1) + "ms  OUT " + juce::String(endOffsetMs, 1)
+                    + "ms  LEN " + juce::String(selLen, 1) + "ms"
+                    + (isSnappedToZeroCrossing ? "  [ZC]" : "");
+        }
+        else if (currentDragMode == DragMode::FadeInHandle || currentDragMode == DragMode::FadeInTension)
+        {
+            hudText = "FADE IN " + juce::String(fadeInMs, 1) + "ms  CRV "
+                    + (fadeInTension >= 0.0f ? "+" : "") + juce::String(fadeInTension, 2);
         }
         else
         {
-            float drawEndX = std::min(w - 2.0f, endX);
-            if (drawEndX >= 0.0f && drawEndX <= w)
-            {
-                g.setColour(AnatomyColors::rose);
-                g.fillEllipse(drawEndX - 11.0f, mid - 4.5f, 9.0f, 9.0f);
-                g.setColour(juce::Colours::white);
-                g.fillEllipse(drawEndX - 8.5f, mid - 2.0f, 4.0f, 4.0f);
-            }
+            hudText = "FADE OUT " + juce::String(fadeOutMs, 1) + "ms  CRV "
+                    + (fadeOutTension >= 0.0f ? "+" : "") + juce::String(fadeOutTension, 2);
         }
 
-        // ── START マーカー (上部 ▶ 三角形 ＋ 縦線) ──
-        if (startX >= -5.0f && startX <= w + 5.0f)
-        {
-            g.setColour(juce::Colours::white.withAlpha(0.6f));
-            g.drawVerticalLine(static_cast<int>(startX), 12.0f, h);
+        const float pillW = std::min(w - 16.0f, 250.0f);
+        const juce::Rectangle<float> pill((w - pillW) * 0.5f, 4.0f, pillW, 17.0f);
+        g.setColour(AnatomyColors::scopeBg.withAlpha(0.92f));
+        g.fillRoundedRectangle(pill, 3.5f);
+        g.setColour(laneAccent.withAlpha(0.75f));
+        g.drawRoundedRectangle(pill, 3.5f, 1.0f);
 
-            juce::Path tri;
-            tri.startNewSubPath(startX, 0.0f);
-            tri.lineTo(startX + 10.0f, 6.0f);
-            tri.lineTo(startX, 12.0f);
-            tri.closeSubPath();
-            
-            // 影/縁取り効果として少しずらして黒で描画
-            g.setColour(juce::Colours::black.withAlpha(0.5f));
-            g.strokePath(tri, juce::PathStrokeType(2.5f));
-            
-            g.setColour(juce::Colours::white);
-            g.fillPath(tri);
-            
-            if (isSnappedToZeroCrossing && currentDragMode == DragMode::StartMarker)
-            {
-                g.setColour(AnatomyColors::mint);
-                g.drawEllipse(startX - 5.0f, 14.0f, 10.0f, 10.0f, 1.5f);
-            }
-        }
-
-        // ── END マーカー (上部 ◀ 三角形 ＋ 縦線) ──
-        float drawEndX = std::min(w - 2.0f, endX);
-        if (drawEndX >= -5.0f && drawEndX <= w + 5.0f)
-        {
-            g.setColour(juce::Colours::white.withAlpha(0.6f));
-            g.drawVerticalLine(static_cast<int>(drawEndX), 12.0f, h);
-
-            juce::Path tri;
-            tri.startNewSubPath(drawEndX, 0.0f);
-            tri.lineTo(drawEndX - 10.0f, 6.0f);
-            tri.lineTo(drawEndX, 12.0f);
-            tri.closeSubPath();
-
-            // 影/縁取り効果として少しずらして黒で描画
-            g.setColour(juce::Colours::black.withAlpha(0.5f));
-            g.strokePath(tri, juce::PathStrokeType(2.5f));
-
-            g.setColour(juce::Colours::white);
-            g.fillPath(tri);
-
-            if (isSnappedToZeroCrossing && currentDragMode == DragMode::EndMarker)
-            {
-                g.setColour(AnatomyColors::mint);
-                g.drawEllipse(drawEndX - 5.0f, 14.0f, 10.0f, 10.0f, 1.5f);
-            }
-        }
+        g.setFont(AnatomyColors::monoFont(8.8f, true));
+        g.setColour(AnatomyColors::text);
+        g.drawFittedText(hudText, pill.toNearestInt().reduced(4, 0), juce::Justification::centred, 1);
     }
-
-    // 5. 拡大時の最下部スクロールバー描画 (zoomLevel > 1.05f)
-    if (zoomLevel > 1.05f)
+    else
     {
-        float sbH = 5.0f;
-        float sbY = h - sbH - 1.0f;
+        // 通常時右上マイクロテレメトリ (PEAK dBFS & 長さ / ズーム倍率)
+        const juce::String pkStr = (cachedPeakDbfs <= -90.0f)
+            ? "-inf"
+            : ((cachedPeakDbfs > 0.0f ? "+" : "") + juce::String(cachedPeakDbfs, 1) + "dB");
+        const juce::String lenStr = (totalMs >= 1000.0)
+            ? (juce::String(totalMs * 0.001, 2) + "s")
+            : (juce::String(static_cast<int>(std::round(totalMs))) + "ms");
+        juce::String badge = "PK " + pkStr + "  " + lenStr;
+        if (zoomLevel > 1.05f)
+            badge += "  x" + juce::String(zoomLevel, zoomLevel >= 10.0f ? 0 : 1);
 
-        // トラック（背景溝）
-        g.setColour(AnatomyColors::knobTrack.withAlpha(0.5f));
-        g.fillRoundedRectangle(2.0f, sbY, w - 4.0f, sbH, 2.5f);
+        const int bw = std::min(static_cast<int>(w) - 18, 148);
+        const juce::Rectangle<float> pill(w - static_cast<float>(bw) - 5.0f, 4.0f, static_cast<float>(bw), 14.0f);
+        g.setColour(AnatomyColors::scopeBg.withAlpha(0.74f));
+        g.fillRoundedRectangle(pill, 3.0f);
+        g.setColour(AnatomyColors::panelLine);
+        g.drawRoundedRectangle(pill, 3.0f, 0.7f);
 
-        // Thumb（つまみ）
-        float thumbW = static_cast<float>((visibleMs / totalMs) * (w - 4.0f));
-        thumbW = std::max(16.0f, thumbW);
-        float thumbX = 2.0f + static_cast<float>((viewOffsetMs / totalMs) * (w - 4.0f));
-        thumbX = juce::jlimit(2.0f, w - 2.0f - thumbW, thumbX);
-
-        juce::Colour thumbColour = (laneIndex == 1) ? AnatomyColors::accentTransient :
-                                  (laneIndex == 2) ? AnatomyColors::accentTonal :
-                                  (laneIndex == 3) ? AnatomyColors::peach :
-                                                     AnatomyColors::accentFull;
-        g.setColour(thumbColour.withAlpha(currentDragMode == DragMode::ScrollBarThumb ? 0.9f : 0.65f));
-        g.fillRoundedRectangle(thumbX, sbY, thumbW, sbH, 2.5f);
-
-        // ズーム倍率表示
-        juce::String zoomText = "x" + juce::String(zoomLevel, (zoomLevel >= 10.0f ? 0 : 1));
-        g.setColour(AnatomyColors::textDim.withAlpha(0.6f));
-        g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
-        g.drawText(zoomText, getWidth() - 50, getHeight() - 22, 44, 14, juce::Justification::centredRight, false);
+        g.setFont(AnatomyColors::monoFont(8.0f, false));
+        g.setColour(cachedPeakDbfs > -0.1f ? AnatomyColors::rose : AnatomyColors::textDim.brighter(0.18f));
+        g.drawFittedText(badge, pill.toNearestInt().reduced(4, 0), juce::Justification::centredRight, 1);
     }
 
-    // 6. 外枠境界線 (選択時は各アクセント色で光る)
-    juce::Colour borderCol = isSelected ? (laneIndex == 0 ? AnatomyColors::accentFull :
-                                           (laneIndex == 1 ? AnatomyColors::accentTransient :
-                                           (laneIndex == 2 ? AnatomyColors::accentTonal :
-                                                             AnatomyColors::peach))) : AnatomyColors::panelLine;
-    g.setColour(borderCol);
-    g.drawRoundedRectangle(bounds.reduced(0.5f), 6.0f, isSelected ? 1.5f : 1.0f);
+    // 10. 外枠境界線
+    g.setColour(isSelected ? laneAccent.withAlpha(0.78f) : AnatomyColors::panelLine);
+    g.drawRoundedRectangle(bounds.reduced(0.5f), 5.0f, isSelected ? 1.25f : 1.0f);
 }
 
 void WaveformComponent::resized()
 {
     needsWaveformCacheUpdate = true;
+}
+
+void WaveformComponent::mouseExit(const juce::MouseEvent&)
+{
+    if (hoverMouseX >= 0.0f)
+    {
+        hoverMouseX = -1.0f;
+        repaint();
+    }
 }
 
 void WaveformComponent::mouseDown(const juce::MouseEvent& e)
@@ -789,11 +1117,9 @@ void WaveformComponent::mouseDown(const juce::MouseEvent& e)
     if (internalBuffer.getNumSamples() == 0) return;
 
     if (endOffsetMs <= 0.0f && sampleRate > 0.0 && internalBuffer.getNumSamples() > 0)
-    {
         endOffsetMs = static_cast<float>((static_cast<double>(internalBuffer.getNumSamples()) / sampleRate) * 1000.0);
-    }
 
-    // 右クリック: ズーム ＆ スクロール一発リセット
+    // 右クリック: ズーム & スクロール一発リセット
     if (e.mods.isRightButtonDown())
     {
         zoomLevel = 1.0f;
@@ -809,9 +1135,8 @@ void WaveformComponent::mouseDown(const juce::MouseEvent& e)
         const int numSamples = internalBuffer.getNumSamples();
         double totalMs = (static_cast<double>(numSamples) / sampleRate) * 1000.0;
         double visibleMs = totalMs / static_cast<double>(zoomLevel);
-        float thumbW = static_cast<float>((visibleMs / totalMs) * (getWidth() - 4.0f));
-        thumbW = std::max(16.0f, thumbW);
-        float thumbX = 2.0f + static_cast<float>((viewOffsetMs / totalMs) * (getWidth() - 4.0f));
+        float thumbW = std::max(18.0f, static_cast<float>((visibleMs / totalMs) * (getWidth() - 6.0f)));
+        float thumbX = 3.0f + static_cast<float>((viewOffsetMs / totalMs) * (getWidth() - 6.0f));
 
         if (e.x >= thumbX && e.x <= thumbX + thumbW)
         {
@@ -832,7 +1157,7 @@ void WaveformComponent::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
-    // 中ボタンドラッグ判定（スクロール）
+    // 中ボタン / Alt ドラッグでスクロール
     if (e.mods.isMiddleButtonDown() || e.mods.isAltDown())
     {
         currentDragMode = DragMode::ScrollWaveform;
@@ -853,19 +1178,13 @@ void WaveformComponent::mouseDown(const juce::MouseEvent& e)
         float startX = getXFromMs(startOffsetMs);
         float endX = getXFromMs(endOffsetMs);
         float drawEndX = std::min(w - 2.0f, endX);
-        float fInX = getXFromMs(startOffsetMs + fadeInMs);
-        float fOutX = (fadeOutMs > 0.1f) ? getXFromMs(endOffsetMs - fadeOutMs) : std::min(static_cast<float>(getWidth() - 6), getXFromMs(endOffsetMs));
 
-        // スマート・アンカリング付き Endマーカー開始ラムダ
         auto startEndMarkerDrag = [&]()
         {
             currentDragMode = DragMode::EndMarker;
             float actualStartMs = endOffsetMs;
             if (endX >= static_cast<float>(getWidth() - 3))
-            {
-                // 画面外または右端ピン留め時は、見えている画面右端の時間からドラッグを開始
                 actualStartMs = getMsFromX(drawEndX);
-            }
             dragStartParamMs = actualStartMs;
             dragStartMouseXf = e.position.x;
             setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
@@ -879,39 +1198,28 @@ void WaveformComponent::mouseDown(const juce::MouseEvent& e)
             setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
         };
 
-        // 1. 上部 ▶ / ◀ 三角形マーカー判定 (y <= 18) (最近傍判定で密集時も確実に選択)
+        // 1. 上部 ▶ / ◀ 三角形マーカー判定
         if (my <= 18.0f)
         {
             bool inStartTri = (mx >= startX - 6.0f && mx <= startX + 16.0f);
             bool inEndTri   = (mx >= drawEndX - 16.0f && mx <= drawEndX + 8.0f);
             if (inStartTri && inEndTri)
             {
-                if (std::abs(mx - startX) <= std::abs(mx - drawEndX))
-                    startStartMarkerDrag();
-                else
-                    startEndMarkerDrag();
+                if (std::abs(mx - startX) <= std::abs(mx - drawEndX)) startStartMarkerDrag();
+                else                                                   startEndMarkerDrag();
                 return;
             }
-            else if (inStartTri)
-            {
-                startStartMarkerDrag();
-                return;
-            }
-            else if (inEndTri)
-            {
-                startEndMarkerDrag();
-                return;
-            }
+            if (inStartTri) { startStartMarkerDrag(); return; }
+            if (inEndTri)   { startEndMarkerDrag(); return; }
         }
 
-        // 2. テンションハンドル判定 (カーブ中央 ●)
+        // 2. テンションハンドル判定
         if (fadeInMs > 0.5f)
         {
             float fInStartX = std::max(0.0f, startX);
             float fInEndX = getXFromMs(startOffsetMs + fadeInMs);
             float fMidX = (fInStartX + fInEndX) * 0.5f;
-            float midGain = calculateFadeGain(0.5f, fadeInTension);
-            float fMidY = h - midGain * (h - 4.0f);
+            float fMidY = h - calculateFadeGain(0.5f, fadeInTension) * (h - 4.0f);
             if (std::abs(mx - fMidX) <= 10.0f && std::abs(my - fMidY) <= 10.0f)
             {
                 currentDragMode = DragMode::FadeInTension;
@@ -926,8 +1234,7 @@ void WaveformComponent::mouseDown(const juce::MouseEvent& e)
             float fOutStartX = getXFromMs(endOffsetMs - fadeOutMs);
             float fOutEndX = std::min(w, endX);
             float fMidX = (fOutStartX + fOutEndX) * 0.5f;
-            float midGain = calculateFadeGain(0.5f, fadeOutTension);
-            float fMidY = h - midGain * (h - 4.0f);
+            float fMidY = h - calculateFadeGain(0.5f, fadeOutTension) * (h - 4.0f);
             if (std::abs(mx - fMidX) <= 10.0f && std::abs(my - fMidY) <= 10.0f)
             {
                 currentDragMode = DragMode::FadeOutTension;
@@ -938,8 +1245,7 @@ void WaveformComponent::mouseDown(const juce::MouseEvent& e)
             }
         }
 
-        // 3. FadeIn / FadeOut 長さ調整ハンドル判定 (高さ中央 midY 付近の ●)
-        // ※ 縦線マーカーより優先して判定することで、0ms からの引き出しやフェード調整が確実に機能する
+        // 3. FadeIn / FadeOut 長さ調整ハンドル
         if (std::abs(my - midY) <= 16.0f)
         {
             float fInHandleX  = (fadeInMs > 0.1f) ? getXFromMs(startOffsetMs + fadeInMs) : (startX + 6.5f);
@@ -947,30 +1253,10 @@ void WaveformComponent::mouseDown(const juce::MouseEvent& e)
 
             float distInHandle  = std::abs(mx - fInHandleX);
             float distOutHandle = std::abs(mx - fOutHandleX);
-
             bool nearInHandle  = (distInHandle <= 12.0f);
             bool nearOutHandle = (distOutHandle <= 12.0f);
 
-            if (nearInHandle && nearOutHandle)
-            {
-                if (distInHandle <= distOutHandle)
-                {
-                    currentDragMode = DragMode::FadeInHandle;
-                    dragStartParamMs = fadeInMs;
-                    dragStartMouseXf = e.position.x;
-                    setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
-                    return;
-                }
-                else
-                {
-                    currentDragMode = DragMode::FadeOutHandle;
-                    dragStartParamMs = fadeOutMs;
-                    dragStartMouseXf = e.position.x;
-                    setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
-                    return;
-                }
-            }
-            else if (nearInHandle)
+            if (nearInHandle && (!nearOutHandle || distInHandle <= distOutHandle))
             {
                 currentDragMode = DragMode::FadeInHandle;
                 dragStartParamMs = fadeInMs;
@@ -978,7 +1264,7 @@ void WaveformComponent::mouseDown(const juce::MouseEvent& e)
                 setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
                 return;
             }
-            else if (nearOutHandle)
+            if (nearOutHandle)
             {
                 currentDragMode = DragMode::FadeOutHandle;
                 dragStartParamMs = fadeOutMs;
@@ -988,33 +1274,16 @@ void WaveformComponent::mouseDown(const juce::MouseEvent& e)
             }
         }
 
-        // 4. 縦線マーカー判定（中央ハンドル以外の場所、またはハンドルから外れた縦線付近）
+        // 4. 縦線マーカー判定
         float distStart = std::abs(mx - startX);
         float distEnd   = std::abs(mx - drawEndX);
         bool nearStart  = (distStart <= 8.0f);
         bool nearEnd    = (distEnd <= 10.0f || (mx >= static_cast<float>(getWidth() - 16) && endX >= static_cast<float>(getWidth() - 4)));
 
-        if (nearEnd && !nearStart)
-        {
-            startEndMarkerDrag();
-            return;
-        }
-        else if (nearStart && !nearEnd)
-        {
-            startStartMarkerDrag();
-            return;
-        }
-        else if (nearStart && nearEnd)
-        {
-            if (distStart <= distEnd)
-                startStartMarkerDrag();
-            else
-                startEndMarkerDrag();
-            return;
-        }
+        if (nearStart && (!nearEnd || distStart <= distEnd)) { startStartMarkerDrag(); return; }
+        if (nearEnd)                                         { startEndMarkerDrag(); return; }
     }
 
-    // 波形背景ドラッグでスクロール
     if (zoomLevel > 1.01f)
     {
         currentDragMode = DragMode::ScrollWaveform;
@@ -1040,7 +1309,6 @@ void WaveformComponent::mouseDrag(const juce::MouseEvent& e)
     case DragMode::StartMarker:
     {
         setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
-        // PicoSampler 方式: サブピクセル変位を加算
         double deltaMs = static_cast<double>(e.position.x - dragStartMouseXf) * msPerPixel;
         double minMarginMs = (1.0 / sampleRate) * 1000.0;
         double maxAllowedMs = std::max(0.0, static_cast<double>(endOffsetMs) - minMarginMs);
@@ -1056,11 +1324,9 @@ void WaveformComponent::mouseDrag(const juce::MouseEvent& e)
             isSnappedToZeroCrossing = false;
         }
 
-        // スナップ後の逆転防止クランプ
         targetMs = juce::jlimit(0.0, maxAllowedMs, targetMs);
-
         startOffsetMs = static_cast<float>(targetMs);
-        synchronizeToTargetSliders(startOffsetMs, endOffsetMs, false); // ドラッグ中は高速反映
+        synchronizeToTargetSliders(startOffsetMs, endOffsetMs, false);
         repaint();
         break;
     }
@@ -1082,11 +1348,9 @@ void WaveformComponent::mouseDrag(const juce::MouseEvent& e)
             isSnappedToZeroCrossing = false;
         }
 
-        // スナップ後の逆転防止クランプ
         targetMs = juce::jlimit(minAllowedMs, totalMs, targetMs);
-
         endOffsetMs = static_cast<float>(targetMs);
-        synchronizeToTargetSliders(startOffsetMs, endOffsetMs, false); // ドラッグ中は高速反映
+        synchronizeToTargetSliders(startOffsetMs, endOffsetMs, false);
         repaint();
         break;
     }
@@ -1113,7 +1377,6 @@ void WaveformComponent::mouseDrag(const juce::MouseEvent& e)
     case DragMode::FadeInTension:
     {
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
-        // 上ドラッグ（dy > 0）で急峻（プラス / 上に凸）、下ドラッグ（dy < 0）でなだらか（マイナス / 下に凹）
         float dy = dragStartPos.y - static_cast<float>(e.y);
         fadeInTension = juce::jlimit(-1.0f, 1.0f, dragStartTension + dy / 40.0f);
         updateFadeToProcessor(false);
@@ -1123,7 +1386,6 @@ void WaveformComponent::mouseDrag(const juce::MouseEvent& e)
     case DragMode::FadeOutTension:
     {
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
-        // 上ドラッグ（dy > 0）で急峻（プラス / 上に凸）、下ドラッグ（dy < 0）でなだらか（マイナス / 下に凹）
         float dy = dragStartPos.y - static_cast<float>(e.y);
         fadeOutTension = juce::jlimit(-1.0f, 1.0f, dragStartTension + dy / 40.0f);
         updateFadeToProcessor(false);
@@ -1133,7 +1395,8 @@ void WaveformComponent::mouseDrag(const juce::MouseEvent& e)
     case DragMode::ScrollWaveform:
     {
         float dx = dragStartPos.x - static_cast<float>(e.x);
-        viewOffsetMs = static_cast<float>(juce::jlimit(0.0, std::max(0.0, totalMs - visibleMs), static_cast<double>(dragStartViewOffsetMs) + static_cast<double>(dx) * msPerPixel));
+        viewOffsetMs = static_cast<float>(juce::jlimit(0.0, std::max(0.0, totalMs - visibleMs),
+            static_cast<double>(dragStartViewOffsetMs) + static_cast<double>(dx) * msPerPixel));
         needsWaveformCacheUpdate = true;
         repaint();
         break;
@@ -1142,7 +1405,8 @@ void WaveformComponent::mouseDrag(const juce::MouseEvent& e)
     {
         float dx = static_cast<float>(e.x) - dragStartPos.x;
         double msPerPix = totalMs / static_cast<double>(getWidth());
-        viewOffsetMs = static_cast<float>(juce::jlimit(0.0, std::max(0.0, totalMs - visibleMs), static_cast<double>(scrollThumbDragStartOffset) + static_cast<double>(dx) * msPerPix));
+        viewOffsetMs = static_cast<float>(juce::jlimit(0.0, std::max(0.0, totalMs - visibleMs),
+            static_cast<double>(scrollThumbDragStartOffset) + static_cast<double>(dx) * msPerPix));
         needsWaveformCacheUpdate = true;
         repaint();
         break;
@@ -1156,7 +1420,6 @@ void WaveformComponent::mouseUp(const juce::MouseEvent&)
 {
     if (currentDragMode == DragMode::StartMarker || currentDragMode == DragMode::EndMarker)
     {
-        // 値が実際に変化した時のみ確定レンダリングをキック（単なるクリックでの無駄なレンダリングと競合を完全防止）
         bool hasChanged = (currentDragMode == DragMode::StartMarker)
             ? (std::abs(startOffsetMs - static_cast<float>(dragStartParamMs)) > 0.001f)
             : (std::abs(endOffsetMs - static_cast<float>(dragStartParamMs)) > 0.001f);
@@ -1166,15 +1429,10 @@ void WaveformComponent::mouseUp(const juce::MouseEvent&)
              currentDragMode == DragMode::FadeInTension || currentDragMode == DragMode::FadeOutTension)
     {
         bool hasChanged = false;
-        if (currentDragMode == DragMode::FadeInHandle)
-            hasChanged = (std::abs(fadeInMs - static_cast<float>(dragStartParamMs)) > 0.001f);
-        else if (currentDragMode == DragMode::FadeOutHandle)
-            hasChanged = (std::abs(fadeOutMs - static_cast<float>(dragStartParamMs)) > 0.001f);
-        else if (currentDragMode == DragMode::FadeInTension)
-            hasChanged = (std::abs(fadeInTension - dragStartTension) > 0.001f);
-        else if (currentDragMode == DragMode::FadeOutTension)
-            hasChanged = (std::abs(fadeOutTension - dragStartTension) > 0.001f);
-
+        if (currentDragMode == DragMode::FadeInHandle)       hasChanged = (std::abs(fadeInMs - static_cast<float>(dragStartParamMs)) > 0.001f);
+        else if (currentDragMode == DragMode::FadeOutHandle) hasChanged = (std::abs(fadeOutMs - static_cast<float>(dragStartParamMs)) > 0.001f);
+        else if (currentDragMode == DragMode::FadeInTension) hasChanged = (std::abs(fadeInTension - dragStartTension) > 0.001f);
+        else if (currentDragMode == DragMode::FadeOutTension)hasChanged = (std::abs(fadeOutTension - dragStartTension) > 0.001f);
         updateFadeToProcessor(hasChanged);
     }
 
@@ -1186,6 +1444,9 @@ void WaveformComponent::mouseUp(const juce::MouseEvent&)
 
 void WaveformComponent::mouseMove(const juce::MouseEvent& e)
 {
+    hoverMouseX = static_cast<float>(e.x);
+    repaint();
+
     if (endOffsetMs <= 0.0f && sampleRate > 0.0 && internalBuffer.getNumSamples() > 0)
         endOffsetMs = static_cast<float>((static_cast<double>(internalBuffer.getNumSamples()) / sampleRate) * 1000.0);
 
@@ -1205,21 +1466,18 @@ void WaveformComponent::mouseMove(const juce::MouseEvent& e)
     float endX = getXFromMs(endOffsetMs);
     float drawEndX = std::min(w - 2.0f, endX);
 
-    // 1. 上部 ▶ / ◀ 三角形マーカー
     if (my <= 18.0f && ((mx >= startX - 6.0f && mx <= startX + 16.0f) || (mx >= drawEndX - 16.0f && mx <= drawEndX + 8.0f)))
     {
         setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
         return;
     }
 
-    // 2. テンションハンドル (カーブ中央 ●)
     if (fadeInMs > 0.5f)
     {
         float fInStartX = std::max(0.0f, startX);
         float fInEndX = getXFromMs(startOffsetMs + fadeInMs);
         float fMidX = (fInStartX + fInEndX) * 0.5f;
-        float midGain = calculateFadeGain(0.5f, fadeInTension);
-        float fMidY = h - midGain * (h - 4.0f);
+        float fMidY = h - calculateFadeGain(0.5f, fadeInTension) * (h - 4.0f);
         if (std::abs(mx - fMidX) <= 10.0f && std::abs(my - fMidY) <= 10.0f)
         {
             setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
@@ -1231,8 +1489,7 @@ void WaveformComponent::mouseMove(const juce::MouseEvent& e)
         float fOutStartX = getXFromMs(endOffsetMs - fadeOutMs);
         float fOutEndX = std::min(w, endX);
         float fMidX = (fOutStartX + fOutEndX) * 0.5f;
-        float midGain = calculateFadeGain(0.5f, fadeOutTension);
-        float fMidY = h - midGain * (h - 4.0f);
+        float fMidY = h - calculateFadeGain(0.5f, fadeOutTension) * (h - 4.0f);
         if (std::abs(mx - fMidX) <= 10.0f && std::abs(my - fMidY) <= 10.0f)
         {
             setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
@@ -1240,12 +1497,10 @@ void WaveformComponent::mouseMove(const juce::MouseEvent& e)
         }
     }
 
-    // 3. FadeIn / FadeOut 長さ調整ハンドル (高さ中央 midY 付近の ●)
     if (std::abs(my - midY) <= 16.0f)
     {
         float fInHandleX  = (fadeInMs > 0.1f) ? getXFromMs(startOffsetMs + fadeInMs) : (startX + 6.5f);
         float fOutHandleX = (fadeOutMs > 0.1f) ? getXFromMs(endOffsetMs - fadeOutMs) : (drawEndX - 6.5f);
-
         if (std::abs(mx - fInHandleX) <= 12.0f || std::abs(mx - fOutHandleX) <= 12.0f)
         {
             setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
@@ -1253,19 +1508,14 @@ void WaveformComponent::mouseMove(const juce::MouseEvent& e)
         }
     }
 
-    // 4. 縦線マーカー
     float distStart = std::abs(mx - startX);
     float distEnd   = std::abs(mx - drawEndX);
-    bool nearStart  = (distStart <= 8.0f);
-    bool nearEnd    = (distEnd <= 10.0f || (mx >= static_cast<float>(getWidth() - 16) && endX >= static_cast<float>(getWidth() - 4)));
-
-    if (nearStart || nearEnd)
+    if (distStart <= 8.0f || distEnd <= 10.0f || (mx >= static_cast<float>(getWidth() - 16) && endX >= static_cast<float>(getWidth() - 4)))
     {
         setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
         return;
     }
 
-    // 5. ズーム時の下部スクロールバー
     if (zoomLevel > 1.05f && my >= getHeight() - 8)
     {
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
@@ -1280,7 +1530,6 @@ void WaveformComponent::mouseDoubleClick(const juce::MouseEvent&)
     const juce::ScopedLock sl(renderLock);
     if (internalBuffer.getNumSamples() <= 0) return;
 
-    // すでにズーム中なら全体表示(1x)へ、全体表示中なら抽出範囲へ自動フィット
     if (zoomLevel > 1.05f)
     {
         zoomLevel = 1.0f;
@@ -1301,17 +1550,16 @@ void WaveformComponent::mouseWheelMove(const juce::MouseEvent& e, const juce::Mo
 
     double totalMs = (static_cast<double>(numSamples) / sampleRate) * 1000.0;
 
-    // Shift + ホイール: 水平スクロール
     if (e.mods.isShiftDown())
     {
         double visibleMs = totalMs / static_cast<double>(zoomLevel);
-        viewOffsetMs = static_cast<float>(juce::jlimit(0.0, totalMs - visibleMs, static_cast<double>(viewOffsetMs) - static_cast<double>(wheel.deltaY) * visibleMs * 0.15));
+        viewOffsetMs = static_cast<float>(juce::jlimit(0.0, totalMs - visibleMs,
+            static_cast<double>(viewOffsetMs) - static_cast<double>(wheel.deltaY) * visibleMs * 0.15));
         needsWaveformCacheUpdate = true;
         repaint();
         return;
     }
 
-    // Ctrl + ホイール または 通常ホイール: マウス位置を中心としたスムーズズーム
     float delta = (std::abs(wheel.deltaY) > 0.0001f) ? wheel.deltaY : wheel.deltaX;
     if (std::abs(delta) < 0.0001f) return;
 
@@ -1324,7 +1572,6 @@ void WaveformComponent::mouseWheelMove(const juce::MouseEvent& e, const juce::Mo
     if (std::abs(newZoom - zoomLevel) < 0.001f) return;
 
     zoomLevel = newZoom;
-
     if (zoomLevel <= 1.01f)
     {
         viewOffsetMs = 0.0f;
@@ -1333,7 +1580,8 @@ void WaveformComponent::mouseWheelMove(const juce::MouseEvent& e, const juce::Mo
     {
         double visibleMs = totalMs / static_cast<double>(zoomLevel);
         float mouseRatio = static_cast<float>(e.x) / static_cast<float>(getWidth());
-        viewOffsetMs = static_cast<float>(juce::jlimit(0.0, totalMs - visibleMs, static_cast<double>(mouseMs) - static_cast<double>(mouseRatio) * visibleMs));
+        viewOffsetMs = static_cast<float>(juce::jlimit(0.0, totalMs - visibleMs,
+            static_cast<double>(mouseMs) - static_cast<double>(mouseRatio) * visibleMs));
     }
     needsWaveformCacheUpdate = true;
     repaint();
