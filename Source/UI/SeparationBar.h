@@ -55,6 +55,22 @@ public:
         setupSamplerPitchBtn(btnSamplerRepitch, "REPITCH", 0);
         setupSamplerPitchBtn(btnSamplerStretch, "STRETCH", 1);
 
+        // Sampler Mono / Poly (12音) 切替ボタン
+        auto setupSamplerPolyBtn = [this](juce::TextButton& b, const juce::String& text, int polyVal)
+        {
+            b.setButtonText(text);
+            b.setClickingTogglesState(false);
+            b.onClick = [this, polyVal]
+            {
+                if (auto* param = processor.apvts.getParameter("samplerPolyMode"))
+                    param->setValueNotifyingHost(param->convertTo0to1(static_cast<float>(polyVal)));
+                syncFromProcessor(true);
+            };
+            addChildComponent(b);
+        };
+        setupSamplerPolyBtn(btnSamplerMono, "MONO",    0);
+        setupSamplerPolyBtn(btnSamplerPoly, "POLY 12", 1);
+
         // Time / Hybrid 横配置モジュールノブ
         auto setupKnob = [this](ValueKnob& k, juce::Label& titleLbl, juce::Label& subLbl,
                                 const juce::String& title, const juce::String& sub,
@@ -173,6 +189,7 @@ public:
     {
         const int modeIdx = static_cast<int>(processor.getSeparationMode());
         const int sampModeIdx = processor.getSamplerStretchMode();
+        const int sampPolyIdx = processor.getSamplerPolyMode();
         const auto profile = processor.getSeparationProfile();
 
         const float atk = processor.apvts.getRawParameterValue("samplerAtk")->load(std::memory_order_relaxed);
@@ -181,7 +198,9 @@ public:
         const float rel = processor.apvts.getRawParameterValue("samplerRel")->load(std::memory_order_relaxed);
         const float crv = processor.apvts.getRawParameterValue("samplerCurve")->load(std::memory_order_relaxed);
 
-        const bool modeChanged = (modeIdx != lastModeIndex) || (sampModeIdx != lastSamplerModeIndex);
+        const bool modeChanged = (modeIdx != lastModeIndex)
+                              || (sampModeIdx != lastSamplerModeIndex)
+                              || (sampPolyIdx != lastSamplerPolyModeIndex);
         const bool adsrChanged = (modeIdx == static_cast<int>(SeparationMode::Sampler))
             && (std::abs(atk - lastAtk) > 0.1f || std::abs(dec - lastDec) > 0.1f
                 || std::abs(sus - lastSus) > 0.005f || std::abs(rel - lastRel) > 0.1f
@@ -196,6 +215,7 @@ public:
 
         lastModeIndex = modeIdx;
         lastSamplerModeIndex = sampModeIdx;
+        lastSamplerPolyModeIndex = sampPolyIdx;
         lastProfile = profile;
         lastAtk = atk; lastDec = dec; lastSus = sus; lastRel = rel; lastCrv = crv;
 
@@ -227,6 +247,8 @@ public:
 
         btnSamplerRepitch.setVisible(isSampler);
         btnSamplerStretch.setVisible(isSampler);
+        btnSamplerMono.setVisible(isSampler);
+        btnSamplerPoly.setVisible(isSampler);
         for (auto* k : { &knobRoot, &knobAtk, &knobDec, &knobSus, &knobRel, &knobCurve }) k->setVisible(isSampler);
         for (auto* l : { &lblRoot, &lblAtk, &lblDec, &lblSus, &lblRel, &lblCurve }) l->setVisible(isSampler);
 
@@ -239,6 +261,7 @@ public:
         const bool isHybrid  = (lastModeIndex == static_cast<int>(SeparationMode::Hybrid4D));
         const bool isSampler = (lastModeIndex == static_cast<int>(SeparationMode::Sampler));
         const bool isStretch = (lastSamplerModeIndex == 1);
+        const bool isPoly    = (lastSamplerPolyModeIndex == 1);
         const bool light     = AnatomyColors::isLight;
 
         auto applyModeBtnStyle = [light](juce::TextButton& b, bool active, juce::Colour accent)
@@ -256,6 +279,8 @@ public:
 
         applyModeBtnStyle(btnSamplerRepitch, !isStretch, AnatomyColors::accentTransient);
         applyModeBtnStyle(btnSamplerStretch,  isStretch, AnatomyColors::sage);
+        applyModeBtnStyle(btnSamplerMono,    !isPoly,    AnatomyColors::peach);
+        applyModeBtnStyle(btnSamplerPoly,     isPoly,    AnatomyColors::accentFull);
 
         auto applyKnobColor = [](ValueKnob& k, juce::Label& l, juce::Label* s, juce::Colour accent)
         {
@@ -408,9 +433,11 @@ public:
         btnModeHybrid.setBounds(82, 22, 84, 21);
         btnModeSampler.setBounds(168, 22, 94, 21);
 
-        // Sampler モード下段 [ REPITCH | STRETCH ]
-        btnSamplerRepitch.setBounds(12, 48, 123, 17);
-        btnSamplerStretch.setBounds(139, 48, 123, 17);
+        // Sampler モード下段 [ REPITCH | STRETCH ]  [ MONO | POLY 12 ]
+        btnSamplerRepitch.setBounds(12,  48, 66, 17);
+        btnSamplerStretch.setBounds(80,  48, 66, 17);
+        btnSamplerMono.setBounds   (152, 48, 50, 17);
+        btnSamplerPoly.setBounds   (204, 48, 60, 17);
 
         const int areaX = 286;
         const int areaW = getWidth() - areaX - 10;
@@ -477,8 +504,10 @@ private:
                    juce::Justification::centredLeft, false);
 
         g.setColour(AnatomyColors::emphasisColour(accent, 0.14f));
-        g.drawText(lastSamplerModeIndex == 1 ? "STRC" : "RPCH",
-                   static_cast<int>(box.getRight()) - 42, static_cast<int>(box.getY()) + 1, 36, 11,
+        const juce::String badge = juce::String(lastSamplerModeIndex == 1 ? "STRC " : "RPCH ")
+                                 + (lastSamplerPolyModeIndex == 1 ? "P12" : "MONO");
+        g.drawText(badge,
+                   static_cast<int>(box.getRight()) - 68, static_cast<int>(box.getY()) + 1, 62, 11,
                    juce::Justification::centredRight, false);
 
         // 相対幅を計算 (対数圧縮で見やすく)
@@ -560,6 +589,8 @@ private:
 
     juce::TextButton btnSamplerRepitch;
     juce::TextButton btnSamplerStretch;
+    juce::TextButton btnSamplerMono;
+    juce::TextButton btnSamplerPoly;
 
     ValueKnob knobClickHold, knobSustainFade;
     juce::Label lblClickHold, subClickHold;
@@ -590,6 +621,7 @@ private:
 
     int lastModeIndex = -1;
     int lastSamplerModeIndex = -1;
+    int lastSamplerPolyModeIndex = -1;
     float lastAtk = 2.0f, lastDec = 250.0f, lastSus = 1.0f, lastRel = 180.0f, lastCrv = 0.0f;
     SeparationProfile lastProfile;
 

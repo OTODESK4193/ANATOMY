@@ -107,6 +107,13 @@ public:
         return 0; // 0: Repitch, 1: Stretch
     }
 
+    int getSamplerPolyMode() const noexcept
+    {
+        if (cachedSamplerPolyMode != nullptr)
+            return juce::roundToInt(cachedSamplerPolyMode->load(std::memory_order_relaxed));
+        return 1; // 0: Mono, 1: Poly (12 voices)
+    }
+
     SeparationProfile getSeparationProfile() const noexcept { return separator.getLastProfile(); }
     SeparationParams buildCurrentSeparationParams() const noexcept;
     uint64_t getSeparationGeneration() const noexcept { return separationGeneration.load(std::memory_order_acquire); }
@@ -435,6 +442,7 @@ private:
     std::atomic<float>* cachedTonalPitchMode = nullptr;
     std::atomic<float>* cachedLayerPitchMode = nullptr;
     std::atomic<float>* cachedSamplerMode     = nullptr;
+    std::atomic<float>* cachedSamplerPolyMode = nullptr;
     std::atomic<float>* cachedSamplerRootNote = nullptr;
     std::atomic<float>* cachedSamplerAtk      = nullptr;
     std::atomic<float>* cachedSamplerDec      = nullptr;
@@ -443,19 +451,98 @@ private:
     std::atomic<float>* cachedSamplerCurve    = nullptr;
     void initParamCache();
 
-    // --- サンプラーモード用 (Repitch / Signalsmith Stretch + ADSR) RT安全状態 ---
+    // --- サンプラーモード用 (Mono / Poly 12音 + Repitch / Stretch + PicoSampler/Wavetable 準拠デクリック) ---
+    static constexpr int kMaxSamplerVoices = 12;
+
+    struct SamplerVoiceSlot
+    {
+        VoiceState core;
+        SamplerAdsr adsr;
+        uint64_t ageStamp = 0;
+        bool usingStretch = false;
+        bool needPreroll = false;
+        int activeLatency = 0;
+        float currentSemi = 0.0f;
+
+        // PicoSampler / Wavetable 準拠 3.5ms raised-cosine stealTail デクリッカー
+        float lastTransL = 0.0f, lastTransR = 0.0f;
+        float lastTonalL = 0.0f, lastTonalR = 0.0f;
+        float lastLayerL = 0.0f, lastLayerR = 0.0f;
+        float lastMixL   = 0.0f, lastMixR   = 0.0f;
+
+        float dcTransL = 0.0f, dcTransR = 0.0f;
+        float dcTonalL = 0.0f, dcTonalR = 0.0f;
+        float dcLayerL = 0.0f, dcLayerR = 0.0f;
+        float dcMixL   = 0.0f, dcMixR   = 0.0f;
+        int declickPos = 0;
+        int declickLen = 0;
+
+        void captureDeclickTail(double sr) noexcept
+        {
+            const float peak = std::max({ std::abs(lastTransL), std::abs(lastTransR),
+                                          std::abs(lastTonalL), std::abs(lastTonalR),
+                                          std::abs(lastLayerL), std::abs(lastLayerR),
+                                          std::abs(lastMixL),   std::abs(lastMixR) });
+            if (peak > 1.0e-5f)
+            {
+                dcTransL = lastTransL; dcTransR = lastTransR;
+                dcTonalL = lastTonalL; dcTonalR = lastTonalR;
+                dcLayerL = lastLayerL; dcLayerR = lastLayerR;
+                dcMixL   = lastMixL;   dcMixR   = lastMixR;
+                declickLen = std::max(16, static_cast<int>(0.0035 * std::max(1000.0, sr)));
+                declickPos = 0;
+            }
+            else
+            {
+                declickPos = 0;
+                declickLen = 0;
+            }
+        }
+
+        void clearLastAndTail() noexcept
+        {
+            lastTransL = lastTransR = lastTonalL = lastTonalR = 0.0f;
+            lastLayerL = lastLayerR = lastMixL   = lastMixR   = 0.0f;
+            dcTransL = dcTransR = dcTonalL = dcTonalR = 0.0f;
+            dcLayerL = dcLayerR = dcMixL   = dcMixR   = 0.0f;
+            declickPos = 0;
+            declickLen = 0;
+        }
+
+        inline float nextDeclickGain() noexcept
+        {
+            if (declickPos >= declickLen) return 0.0f;
+            const float t = 1.0f - static_cast<float>(declickPos) / static_cast<float>(declickLen);
+            ++declickPos;
+            return 0.5f - 0.5f * std::cos(t * 3.14159265358979323846f);
+        }
+
+        bool hasPendingDeclick() const noexcept { return declickPos < declickLen; }
+    };
+
+    struct HeldNote { int note = -1; float velocity = 0.0f; };
+
     struct SamplerStretchImpl;
     std::unique_ptr<SamplerStretchImpl> samplerStretch;
-    SamplerAdsr samplerAdsr;
-    bool samplerNeedPreroll = false;
-    bool samplerUsingStretch = false;
-    int samplerActiveLatency = 0;
-    float samplerCurrentSemi = 0.0f;
+    std::array<SamplerVoiceSlot, kMaxSamplerVoices> samplerVoices;
+    std::array<HeldNote, 32> samplerHeldNotes {};
+    int samplerHeldCount = 0;
+    uint64_t samplerNoteStamp = 0;
+    bool wasSamplerModeLastBlock = false;
+
     juce::AudioBuffer<float> samplerDryBuf;
     juce::AudioBuffer<float> samplerWetBuf;
     juce::AudioBuffer<float> samplerPrerollIn;
     juce::AudioBuffer<float> samplerPrerollOut;
-    void resetSamplerStretchState(double hostSampleRate) noexcept;
+    juce::AudioBuffer<float> samplerStretchMixBuf;
+
+    void resetSamplerVoices(double hostSampleRate) noexcept;
+    void initVoiceReadPositions(VoiceState& v, const SharedSampleData* sd) const noexcept;
+    void triggerSamplerVoice(int slotIdx, int midiNote, float velocity, const SharedSampleData* sd,
+                             bool stretchOn, int rootNote,
+                             float atkMs, float decMs, float susLv, float relMs, float curv,
+                             bool isBeforeMode) noexcept;
+    int selectSamplerVoiceSlot(bool isPoly) const noexcept;
 
     // --- Signalsmith Stretch 非同期ゼロレイテンシ・ピッチベイクワーカー ---
     struct LanePitchBakeState

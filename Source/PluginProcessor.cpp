@@ -23,7 +23,7 @@
 
 struct AnatomyAudioProcessor::SamplerStretchImpl
 {
-    signalsmith::stretch::SignalsmithStretch<float> stretch{ 4242 };
+    std::array<signalsmith::stretch::SignalsmithStretch<float>, AnatomyAudioProcessor::kMaxSamplerVoices> voices;
 };
 
 // 型の定義は PluginEditor.h 側で一元管理されているため、再定義（structやenum）は行わない。
@@ -191,6 +191,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout AnatomyAudioProcessor::creat
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID{ "samplerMode", 1 }, "Sampler Pitch Mode",
         juce::StringArray{ "Repitch", "Stretch" }, 0));
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{ "samplerPolyMode", 1 }, "Sampler Voicing Mode",
+        juce::StringArray{ "Mono", "Poly" }, 1));
     params.push_back(std::make_unique<juce::AudioParameterInt>(
         juce::ParameterID{ "samplerRootNote", 1 }, "Sampler Root Note", 24, 96, 60));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
@@ -373,13 +376,13 @@ void AnatomyAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
     smoothedTonalGain.reset(sampleRate, 0.005);
     smoothedLayerGain.reset(sampleRate, 0.005);
 
-    // サンプラーモード (Stretch + ADSR) の RT 安全事前確保
-    samplerAdsr.prepare(sampleRate);
+    // サンプラーモード (Mono / Poly 12音 + Stretch + ADSR) の RT 安全事前確保
     samplerDryBuf.setSize(2, safetyBufferSize, false, false, true);
     samplerWetBuf.setSize(2, safetyBufferSize, false, false, true);
+    samplerStretchMixBuf.setSize(2, safetyBufferSize, false, false, true);
     samplerPrerollIn.setSize(2, 1024, false, false, true);
     samplerPrerollOut.setSize(2, 1024, false, false, true);
-    resetSamplerStretchState(sampleRate);
+    resetSamplerVoices(sampleRate);
 
     if (!pitchBakeWorker.isThreadRunning())
         pitchBakeWorker.startThread(juce::Thread::Priority::normal);
@@ -387,29 +390,177 @@ void AnatomyAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
         offlineMixRenderer.startThread();
 }
 
-void AnatomyAudioProcessor::resetSamplerStretchState(double hostSampleRate) noexcept
+void AnatomyAudioProcessor::resetSamplerVoices(double hostSampleRate) noexcept
 {
-    samplerNeedPreroll = false;
-    samplerUsingStretch = false;
-    samplerActiveLatency = 0;
-    samplerCurrentSemi = 0.0f;
-    if (samplerStretch != nullptr)
+    const double sr = (hostSampleRate > 0.0) ? hostSampleRate : 44100.0;
+    const int blockSmp = juce::jlimit(1024, 8192, static_cast<int>(std::round(sr * 0.064)));
+    const int intervalSmp = std::max(256, blockSmp / 4);
+
+    samplerHeldCount = 0;
+    samplerNoteStamp = 0;
+    for (int i = 0; i < kMaxSamplerVoices; ++i)
     {
-        const double sr = (hostSampleRate > 0.0) ? hostSampleRate : 44100.0;
-        const int blockSmp = juce::jlimit(1024, 8192, static_cast<int>(std::round(sr * 0.064)));
-        const int intervalSmp = std::max(256, blockSmp / 4);
-        samplerStretch->stretch.configure(2, blockSmp, intervalSmp, false);
-        samplerStretch->stretch.reset();
+        auto& v = samplerVoices[static_cast<size_t>(i)];
+        v.core.reset();
+        v.adsr.prepare(sr);
+        v.ageStamp = 0;
+        v.usingStretch = false;
+        v.needPreroll = false;
+        v.activeLatency = 0;
+        v.currentSemi = 0.0f;
+        v.clearLastAndTail();
+        if (samplerStretch != nullptr)
+        {
+            samplerStretch->voices[static_cast<size_t>(i)].configure(2, blockSmp, intervalSmp, false);
+            samplerStretch->voices[static_cast<size_t>(i)].reset();
+        }
     }
+}
+
+void AnatomyAudioProcessor::initVoiceReadPositions(VoiceState& v, const SharedSampleData* sd) const noexcept
+{
+    const double fSr = (sd != nullptr && sd->getSampleRate() > 0.0) ? sd->getSampleRate() : fileSampleRate;
+    const float fmStartMs = fullMixStartOffsetMs.load(std::memory_order_relaxed);
+    const float fmEndMs   = fullMixEndOffsetMs.load(std::memory_order_relaxed);
+    const double fullStartSmp = (fmEndMs > 0.0f && fmStartMs > 0.0f && fSr > 0.0)
+                              ? ((static_cast<double>(fmStartMs) / 1000.0) * fSr)
+                              : 0.0;
+
+    v.clickReadIndex = fullStartSmp;
+    const float tonalDelayMs = apvts.getRawParameterValue("tonalDelay")->load(std::memory_order_relaxed);
+    v.sustainReadIndex = fullStartSmp - (static_cast<double>(tonalDelayMs) / 1000.0) * fSr;
+    const float layerOffsetMs = apvts.getRawParameterValue("layerOffset")->load(std::memory_order_relaxed);
+    v.layerReadIndex = fullStartSmp - (static_cast<double>(layerOffsetMs) / 1000.0) * fSr;
+    v.elapsedSamples = 0.0;
+}
+
+int AnatomyAudioProcessor::selectSamplerVoiceSlot(bool isPoly) const noexcept
+{
+    if (!isPoly)
+        return 0;
+
+    // 1. 完全に空き（デクリックテールも終了）のボイス
+    for (int i = 0; i < kMaxSamplerVoices; ++i)
+    {
+        const auto& v = samplerVoices[static_cast<size_t>(i)];
+        if (!v.core.isActive && !v.hasPendingDeclick())
+            return i;
+    }
+
+    // 2. ボイス本体は停止済みだが短いデクリックテールのみ残っているボイス
+    for (int i = 0; i < kMaxSamplerVoices; ++i)
+    {
+        if (!samplerVoices[static_cast<size_t>(i)].core.isActive)
+            return i;
+    }
+
+    // 3. Wavetable 準拠: リリース中ボイスの中で最も音量が小さい（同値なら古い）ボイスを優先奪取
+    int stealIdx = -1;
+    float lowestEnv = 2.0f;
+    uint64_t oldestRelStamp = std::numeric_limits<uint64_t>::max();
+    for (int i = 0; i < kMaxSamplerVoices; ++i)
+    {
+        const auto& v = samplerVoices[static_cast<size_t>(i)];
+        if (v.core.isActive && v.adsr.isReleasing())
+        {
+            const float lv = v.adsr.getLevel();
+            if (lv < lowestEnv - 1.0e-4f || (std::abs(lv - lowestEnv) <= 1.0e-4f && v.ageStamp < oldestRelStamp))
+            {
+                lowestEnv = lv;
+                oldestRelStamp = v.ageStamp;
+                stealIdx = i;
+            }
+        }
+    }
+    if (stealIdx >= 0) return stealIdx;
+
+    // 4. 最も古い保持中ボイス
+    uint64_t oldestStamp = std::numeric_limits<uint64_t>::max();
+    stealIdx = 0;
+    for (int i = 0; i < kMaxSamplerVoices; ++i)
+    {
+        const auto& v = samplerVoices[static_cast<size_t>(i)];
+        if (v.ageStamp < oldestStamp)
+        {
+            oldestStamp = v.ageStamp;
+            stealIdx = i;
+        }
+    }
+    return stealIdx;
+}
+
+void AnatomyAudioProcessor::triggerSamplerVoice(int slotIdx, int midiNote, float velocity, const SharedSampleData* sd,
+                                                  bool stretchOn, int rootNote,
+                                                  float atkMs, float decMs, float susLv, float relMs, float curv,
+                                                  bool isBeforeMode) noexcept
+{
+    if (sd == nullptr || slotIdx < 0 || slotIdx >= kMaxSamplerVoices) return;
+
+    auto& v = samplerVoices[static_cast<size_t>(slotIdx)];
+    // PicoSampler / Wavetable 準拠: 発音中ボイスを再トリガー／奪取する直前に出力振幅を 3.5ms raised-cosine テールへ退避
+    if (v.core.isActive)
+        v.captureDeclickTail(currentSampleRate);
+    v.lastTransL = v.lastTransR = v.lastTonalL = v.lastTonalR = 0.0f;
+    v.lastLayerL = v.lastLayerR = v.lastMixL   = v.lastMixR   = 0.0f;
+
+    v.core.sampleData = sd;
+    initVoiceReadPositions(v.core, sd);
+    v.core.triggerVelocity = velocity;
+    v.core.isActive = true;
+    v.core.isReleasing = false;
+    v.core.releaseGain = 1.0f;
+    v.core.currentMidiNote = midiNote;
+    v.core.resetProcessing();
+    v.ageStamp = ++samplerNoteStamp;
+
+    const double baseRate = (sd->getSampleRate() > 0.0 && currentSampleRate > 0.0)
+        ? (sd->getSampleRate() / currentSampleRate) : 1.0;
+    const float semi = static_cast<float>(midiNote - rootNote);
+    v.currentSemi = semi;
+
+    if (!stretchOn)
+    {
+        v.core.pitchRatio = baseRate * std::pow(2.0, static_cast<double>(semi) / 12.0);
+        v.usingStretch = false;
+        v.needPreroll = false;
+        v.activeLatency = 0;
+    }
+    else
+    {
+        v.core.pitchRatio = baseRate;
+        v.usingStretch = (std::abs(semi) >= 0.01f) && (samplerStretch != nullptr) && !isBeforeMode;
+        if (v.usingStretch)
+        {
+            auto& st = samplerStretch->voices[static_cast<size_t>(slotIdx)];
+            st.reset();
+            const float limit = juce::jlimit(0.0f, 0.45f, 10000.0f / static_cast<float>(std::max(1.0, currentSampleRate)));
+            st.setTransposeSemitones(semi, limit);
+            v.activeLatency = std::max(0, st.inputLatency() + st.outputLatency());
+            v.needPreroll = true;
+        }
+        else
+        {
+            v.needPreroll = false;
+            v.activeLatency = 0;
+        }
+    }
+
+    v.adsr.noteOn(atkMs, decMs, susLv, relMs, curv);
 }
 
 void AnatomyAudioProcessor::releaseResources()
 {
     auditionPlayer.stop();
-    samplerAdsr.reset();
-    samplerNeedPreroll = false;
-    samplerUsingStretch = false;
-    samplerActiveLatency = 0;
+    samplerHeldCount = 0;
+    for (auto& v : samplerVoices)
+    {
+        v.core.reset();
+        v.adsr.reset();
+        v.usingStretch = false;
+        v.needPreroll = false;
+        v.activeLatency = 0;
+        v.clearLastAndTail();
+    }
     activeVoice.reset();
     for (int i = 0; i < maxReleasingVoices; ++i)
         releasingVoices[i].reset();
@@ -525,6 +676,7 @@ void AnatomyAudioProcessor::initParamCache()
     cachedTonalPitchMode = apvts.getRawParameterValue("tonalPitchMode");
     cachedLayerPitchMode = apvts.getRawParameterValue("layerPitchMode");
     cachedSamplerMode     = apvts.getRawParameterValue("samplerMode");
+    cachedSamplerPolyMode = apvts.getRawParameterValue("samplerPolyMode");
     cachedSamplerRootNote = apvts.getRawParameterValue("samplerRootNote");
     cachedSamplerAtk      = apvts.getRawParameterValue("samplerAtk");
     cachedSamplerDec      = apvts.getRawParameterValue("samplerDec");
@@ -696,10 +848,16 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         activeVoice.reset();
         activeIsMuting = false;
         activeMuteGain = 1.0f;
-        samplerAdsr.reset();
-        samplerNeedPreroll = false;
-        samplerUsingStretch = false;
-        samplerActiveLatency = 0;
+        samplerHeldCount = 0;
+        for (auto& v : samplerVoices)
+        {
+            v.core.reset();
+            v.adsr.reset();
+            v.usingStretch = false;
+            v.needPreroll = false;
+            v.activeLatency = 0;
+            v.clearLastAndTail();
+        }
         for (int i = 0; i < maxReleasingVoices; ++i)
         {
             releasingVoices[i].reset();
@@ -740,16 +898,7 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
             if (currentDataSnapshot != nullptr)
             {
                 activeVoice.sampleData = currentDataSnapshot;
-                activeVoice.clickReadIndex = 0.0;
-                {
-                    float tdMs = apvts.getRawParameterValue("tonalDelay")->load();
-                    double tdSmp = -(static_cast<double>(tdMs) / 1000.0) * fileSampleRate;
-                    activeVoice.sustainReadIndex = tdSmp;
-
-                    float ldMs = apvts.getRawParameterValue("layerOffset")->load();
-                    double ldSmp = -(static_cast<double>(ldMs) / 1000.0) * fileSampleRate;
-                    activeVoice.layerReadIndex = ldSmp;
-                }
+                initVoiceReadPositions(activeVoice, currentDataSnapshot);
                 activeVoice.triggerVelocity = 1.0f;
                 activeVoice.isActive = true;
                 activeVoice.isReleasing = false;
@@ -777,6 +926,8 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     const bool isSamplerMode = (getSeparationMode() == SeparationMode::Sampler);
     const bool samplerStretchOn = isSamplerMode && (cachedSamplerMode != nullptr)
                                && (cachedSamplerMode->load(std::memory_order_relaxed) >= 0.5f);
+    const bool samplerIsPoly = isSamplerMode && ((cachedSamplerPolyMode == nullptr)
+                               || (cachedSamplerPolyMode->load(std::memory_order_relaxed) >= 0.5f));
     const int samplerRootNote = (cachedSamplerRootNote != nullptr)
                               ? juce::jlimit(24, 96, juce::roundToInt(cachedSamplerRootNote->load(std::memory_order_relaxed)))
                               : 60;
@@ -785,9 +936,313 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     const float samplerSusLv = cachedSamplerSus ? cachedSamplerSus->load(std::memory_order_relaxed) : 1.0f;
     const float samplerRelMs = cachedSamplerRel ? cachedSamplerRel->load(std::memory_order_relaxed) : 180.0f;
     const float samplerCurv  = cachedSamplerCurve ? cachedSamplerCurve->load(std::memory_order_relaxed) : 0.0f;
-    if (isSamplerMode)
-        samplerAdsr.updateParams(samplerAtkMs, samplerDecMs, samplerSusLv, samplerRelMs, samplerCurv);
 
+    if (isSamplerMode != wasSamplerModeLastBlock)
+    {
+        wasSamplerModeLastBlock = isSamplerMode;
+        activeVoice.reset();
+        activeIsMuting = false;
+        activeMuteGain = 1.0f;
+        for (int i = 0; i < maxReleasingVoices; ++i)
+        {
+            releasingVoices[i].reset();
+            releasingIsMuting[i] = false;
+            releasingMuteGain[i] = 1.0f;
+        }
+        samplerHeldCount = 0;
+        for (auto& v : samplerVoices)
+        {
+            if (v.core.isActive) v.captureDeclickTail(currentSampleRate);
+            v.core.reset();
+            v.adsr.reset();
+            v.usingStretch = false;
+            v.needPreroll = false;
+            v.activeLatency = 0;
+        }
+    }
+
+    float clickHold = apvts.getRawParameterValue("clickLength")->load();
+    float clickCurve = apvts.getRawParameterValue("clickCurve")->load();
+    float transPitchVal = apvts.getRawParameterValue("transPitch")->load();
+    float tonalPitchVal = apvts.getRawParameterValue("tonalPitch")->load();
+    float layerPitchVal = apvts.getRawParameterValue("layerPitch")->load();
+    float relMs = apvts.getRawParameterValue("sustainRelease")->load();
+
+    float transScale = std::pow(2.0f, transPitchVal / 12.0f);
+    float tonalScale = std::pow(2.0f, tonalPitchVal / 12.0f);
+    float layerScale = std::pow(2.0f, layerPitchVal / 12.0f);
+
+    float* transL = transientBlockBuffer.getWritePointer(0);
+    float* transR = numChannels > 1 ? transientBlockBuffer.getWritePointer(1) : nullptr;
+    float* tonalL = tonalBlockBuffer.getWritePointer(0);
+    float* tonalR = numChannels > 1 ? tonalBlockBuffer.getWritePointer(1) : nullptr;
+    float* layerL = layerBlockBuffer.getWritePointer(0);
+    float* layerR = numChannels > 1 ? layerBlockBuffer.getWritePointer(1) : nullptr;
+
+    // ------------------------------------------------------------------
+    // SAMPLER モード (Mono / Poly 12音 + Repitch / Stretch + 3.5ms raised-cosine stealTail)
+    // ------------------------------------------------------------------
+    if (isSamplerMode)
+    {
+        for (auto& v : samplerVoices)
+            v.adsr.updateParams(samplerAtkMs, samplerDecMs, samplerSusLv, samplerRelMs, samplerCurv);
+
+        for (const auto metadata : midiMessages)
+        {
+            const auto msg = metadata.getMessage();
+            if (msg.isNoteOn())
+            {
+                const int note = msg.getNoteNumber();
+                const float vel = msg.getFloatVelocity();
+
+                for (int i = 0; i < 4; ++i)
+                    if (cachedLanes[i].ns != nullptr) cachedLanes[i].ns->trigger();
+
+                // heldNotes スタック更新 (重複除去して末尾へ追加)
+                for (int i = 0; i < samplerHeldCount; ++i)
+                {
+                    if (samplerHeldNotes[static_cast<size_t>(i)].note == note)
+                    {
+                        for (int j = i; j < samplerHeldCount - 1; ++j)
+                            samplerHeldNotes[static_cast<size_t>(j)] = samplerHeldNotes[static_cast<size_t>(j + 1)];
+                        --samplerHeldCount;
+                        break;
+                    }
+                }
+                if (samplerHeldCount < static_cast<int>(samplerHeldNotes.size()))
+                    samplerHeldNotes[static_cast<size_t>(samplerHeldCount++)] = { note, vel };
+
+                if (currentDataSnapshot != nullptr)
+                {
+                    // Poly 時は同一ノートが鳴っていたらリリースへ移行し位相二重化を防止 (Wavetable 準拠)
+                    if (samplerIsPoly)
+                    {
+                        for (auto& v : samplerVoices)
+                            if (v.core.isActive && v.core.currentMidiNote == note)
+                                v.adsr.noteOff();
+                    }
+
+                    const int slotIdx = selectSamplerVoiceSlot(samplerIsPoly);
+                    triggerSamplerVoice(slotIdx, note, vel, currentDataSnapshot,
+                                        samplerStretchOn, samplerRootNote,
+                                        samplerAtkMs, samplerDecMs, samplerSusLv, samplerRelMs, samplerCurv,
+                                        isBeforeMode);
+                    customTransientReplacer.reset();
+                    customTonalReplacer.reset();
+                    customLayerReplacer.reset();
+                }
+            }
+            else if (msg.isNoteOff())
+            {
+                const int note = msg.getNoteNumber();
+                for (int i = 0; i < samplerHeldCount; ++i)
+                {
+                    if (samplerHeldNotes[static_cast<size_t>(i)].note == note)
+                    {
+                        for (int j = i; j < samplerHeldCount - 1; ++j)
+                            samplerHeldNotes[static_cast<size_t>(j)] = samplerHeldNotes[static_cast<size_t>(j + 1)];
+                        --samplerHeldCount;
+                        break;
+                    }
+                }
+
+                if (!samplerIsPoly && samplerHeldCount > 0 && currentDataSnapshot != nullptr)
+                {
+                    // Mono 時: まだ他の鍵が押されていれば直近の押下音へ滑らかに復帰 (PicoSampler 準拠)
+                    auto& v0 = samplerVoices[0];
+                    if (v0.core.isActive && v0.core.currentMidiNote == note)
+                    {
+                        const auto& prev = samplerHeldNotes[static_cast<size_t>(samplerHeldCount - 1)];
+                        triggerSamplerVoice(0, prev.note, prev.velocity, currentDataSnapshot,
+                                            samplerStretchOn, samplerRootNote,
+                                            samplerAtkMs, samplerDecMs, samplerSusLv, samplerRelMs, samplerCurv,
+                                            isBeforeMode);
+                    }
+                }
+                else
+                {
+                    for (auto& v : samplerVoices)
+                        if (v.core.isActive && v.core.currentMidiNote == note)
+                            v.adsr.noteOff();
+                }
+            }
+            else if (msg.isAllNotesOff())
+            {
+                samplerHeldCount = 0;
+                for (auto& v : samplerVoices)
+                    if (v.core.isActive)
+                        v.adsr.noteOff();
+            }
+        }
+
+        const float tgMix = (currentSoloMode == 2 || currentSoloMode == 3) ? 0.0f : std::pow(10.0f, apvts.getRawParameterValue("transMixGain")->load() / 20.0f);
+        const float ngMix = (currentSoloMode == 1 || currentSoloMode == 3) ? 0.0f : std::pow(10.0f, apvts.getRawParameterValue("tonalMixGain")->load() / 20.0f);
+        const float lgMix = (currentSoloMode == 1 || currentSoloMode == 2) ? 0.0f : std::pow(10.0f, apvts.getRawParameterValue("layerGain")->load() / 20.0f);
+
+        samplerStretchMixBuf.clear(0, numSamples);
+        float* smL = samplerStretchMixBuf.getWritePointer(0);
+        float* smR = samplerStretchMixBuf.getWritePointer(1);
+
+        const int maxVoices = samplerIsPoly ? kMaxSamplerVoices : 1;
+        for (int vi = 0; vi < maxVoices; ++vi)
+        {
+            auto& v = samplerVoices[static_cast<size_t>(vi)];
+            if (!v.core.isActive && !v.hasPendingDeclick())
+                continue;
+
+            // 先に別モードから残ったデクリックテールがあればすべて吐き出す (モード切替時も無クリック)
+            if (!v.core.isActive)
+            {
+                for (int s = 0; s < numSamples && v.hasPendingDeclick(); ++s)
+                {
+                    const float dw = v.nextDeclickGain();
+                    transL[s] += v.dcTransL * dw; if (transR) transR[s] += v.dcTransR * dw;
+                    tonalL[s] += v.dcTonalL * dw; if (tonalR) tonalR[s] += v.dcTonalR * dw;
+                    layerL[s] += v.dcLayerL * dw; if (layerR) layerR[s] += v.dcLayerR * dw;
+                    smL[s]    += v.dcMixL   * dw; smR[s]                += v.dcMixR   * dw;
+                }
+                continue;
+            }
+
+            if (v.usingStretch && samplerStretch != nullptr)
+            {
+                auto& st = samplerStretch->voices[static_cast<size_t>(vi)];
+                if (v.needPreroll)
+                {
+                    v.needPreroll = false;
+                    int remaining = std::min(v.activeLatency, 16384);
+                    const int maxChunk = samplerPrerollIn.getNumSamples();
+                    while (remaining > 0)
+                    {
+                        const int chunk = std::min(remaining, maxChunk);
+                        float* pInL = samplerPrerollIn.getWritePointer(0);
+                        float* pInR = samplerPrerollIn.getWritePointer(1);
+                        for (int k = 0; k < chunk; ++k)
+                        {
+                            float vtL = 0.0f, vtR = 0.0f, voL = 0.0f, voR = 0.0f, vlL = 0.0f, vlR = 0.0f;
+                            generateVoiceSample(v.core, vtL, vtR, voL, voR, vlL, vlR, clickHold, clickCurve, transScale, tonalScale, currentSampleRate);
+                            pInL[k] = vtL * tgMix + voL * ngMix + vlL * lgMix;
+                            pInR[k] = vtR * tgMix + voR * ngMix + vlR * lgMix;
+                        }
+                        const float* inPtrs[2] = { samplerPrerollIn.getReadPointer(0), samplerPrerollIn.getReadPointer(1) };
+                        float* outPtrs[2] = { samplerPrerollOut.getWritePointer(0), samplerPrerollOut.getWritePointer(1) };
+                        st.process(inPtrs, chunk, outPtrs, chunk);
+                        remaining -= chunk;
+                    }
+                }
+
+                const int maxDry = std::min(numSamples, samplerDryBuf.getNumSamples());
+                float* dL = samplerDryBuf.getWritePointer(0);
+                float* dR = samplerDryBuf.getWritePointer(1);
+                for (int s = 0; s < maxDry; ++s)
+                {
+                    float vtL = 0.0f, vtR = 0.0f, voL = 0.0f, voR = 0.0f, vlL = 0.0f, vlR = 0.0f;
+                    generateVoiceSample(v.core, vtL, vtR, voL, voR, vlL, vlR, clickHold, clickCurve, transScale, tonalScale, currentSampleRate);
+                    dL[s] = vtL * tgMix + voL * ngMix + vlL * lgMix;
+                    dR[s] = vtR * tgMix + voR * ngMix + vlR * lgMix;
+                }
+
+                int pos = 0;
+                constexpr int kStretchChunk = 512;
+                while (pos < maxDry)
+                {
+                    const int len = std::min(kStretchChunk, maxDry - pos);
+                    const float* inPtrs[2] = { samplerDryBuf.getReadPointer(0) + pos, samplerDryBuf.getReadPointer(1) + pos };
+                    float* outPtrs[2] = { samplerWetBuf.getWritePointer(0) + pos, samplerWetBuf.getWritePointer(1) + pos };
+                    st.process(inPtrs, len, outPtrs, len);
+                    pos += len;
+                }
+
+                const float* wL = samplerWetBuf.getReadPointer(0);
+                const float* wR = samplerWetBuf.getReadPointer(1);
+                for (int s = 0; s < maxDry; ++s)
+                {
+                    const float env = v.adsr.processNextSample();
+                    const float cL = wL[s] * env;
+                    const float cR = wR[s] * env;
+                    const float dw = v.nextDeclickGain();
+                    smL[s] += cL + v.dcMixL * dw;
+                    smR[s] += cR + v.dcMixR * dw;
+                    transL[s] += v.dcTransL * dw; if (transR) transR[s] += v.dcTransR * dw;
+                    tonalL[s] += v.dcTonalL * dw; if (tonalR) tonalR[s] += v.dcTonalR * dw;
+                    layerL[s] += v.dcLayerL * dw; if (layerR) layerR[s] += v.dcLayerR * dw;
+                    v.lastMixL = cL; v.lastMixR = cR;
+                }
+            }
+            else
+            {
+                for (int s = 0; s < numSamples; ++s)
+                {
+                    float vtL = 0.0f, vtR = 0.0f, voL = 0.0f, voR = 0.0f, vlL = 0.0f, vlR = 0.0f;
+                    generateVoiceSample(v.core, vtL, vtR, voL, voR, vlL, vlR, clickHold, clickCurve, transScale, tonalScale, currentSampleRate);
+                    const float env = v.adsr.processNextSample();
+                    const float cTransL = vtL * env, cTransR = vtR * env;
+                    const float cTonalL = voL * env, cTonalR = voR * env;
+                    const float cLayerL = vlL * env, cLayerR = vlR * env;
+                    const float dw = v.nextDeclickGain();
+
+                    transL[s] += cTransL + v.dcTransL * dw;
+                    if (transR) transR[s] += cTransR + v.dcTransR * dw;
+                    tonalL[s] += cTonalL + v.dcTonalL * dw;
+                    if (tonalR) tonalR[s] += cTonalR + v.dcTonalR * dw;
+                    layerL[s] += cLayerL + v.dcLayerL * dw;
+                    if (layerR) layerR[s] += cLayerR + v.dcLayerR * dw;
+                    smL[s] += v.dcMixL * dw;
+                    smR[s] += v.dcMixR * dw;
+
+                    v.lastTransL = cTransL; v.lastTransR = cTransR;
+                    v.lastTonalL = cTonalL; v.lastTonalR = cTonalR;
+                    v.lastLayerL = cLayerL; v.lastLayerR = cLayerR;
+                }
+            }
+
+            if (!v.adsr.isActive())
+            {
+                v.core.reset();
+                v.usingStretch = false;
+                v.activeLatency = 0;
+            }
+        }
+
+        if (isBeforeMode)
+        {
+            for (int sample = 0; sample < numSamples; ++sample)
+            {
+                outL[sample] = transL[sample] + tonalL[sample] + smL[sample];
+                if (outR != nullptr && transR != nullptr && tonalR != nullptr)
+                    outR[sample] = transR[sample] + tonalR[sample] + smR[sample];
+            }
+            auditionPlayer.processAndMix(buffer);
+            updateLiveTelemetryRT(buffer, fileSampleRate, true, transScale, tonalScale, layerScale);
+            return;
+        }
+
+        transientChain.process(transientBlockBuffer);
+        tonalChain.process(tonalBlockBuffer);
+        layerChain.process(layerBlockBuffer);
+
+        smoothedTransGain.setTargetValue(tgMix);
+        smoothedTonalGain.setTargetValue(ngMix);
+        smoothedLayerGain.setTargetValue(lgMix);
+        for (int sample = 0; sample < numSamples; ++sample)
+        {
+            const float tg = smoothedTransGain.getNextValue();
+            const float ng = smoothedTonalGain.getNextValue();
+            const float lg = smoothedLayerGain.getNextValue();
+            outL[sample] = (transL[sample] * tg) + (tonalL[sample] * ng) + (layerL[sample] * lg) + smL[sample];
+            if (outR != nullptr && transR != nullptr && tonalR != nullptr && layerR != nullptr)
+                outR[sample] = (transR[sample] * tg) + (tonalR[sample] * ng) + (layerR[sample] * lg) + smR[sample];
+        }
+
+        fullMixChain.process(buffer);
+        auditionPlayer.processAndMix(buffer);
+        updateLiveTelemetryRT(buffer, fileSampleRate, false, transScale, tonalScale, layerScale);
+        return;
+    }
+
+    // ------------------------------------------------------------------
+    // 従来 TIME / HYBRID 4D モード (既存動作を 100% 保持)
+    // ------------------------------------------------------------------
     for (const auto metadata : midiMessages)
     {
         const auto msg = metadata.getMessage();
@@ -804,6 +1259,7 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
                 releasingVoices[slotToUse].clickReadIndex = activeVoice.clickReadIndex;
                 releasingVoices[slotToUse].sustainReadIndex = activeVoice.sustainReadIndex;
                 releasingVoices[slotToUse].layerReadIndex = activeVoice.layerReadIndex;
+                releasingVoices[slotToUse].elapsedSamples = activeVoice.elapsedSamples;
                 releasingVoices[slotToUse].pitchRatio = activeVoice.pitchRatio;
                 releasingVoices[slotToUse].triggerVelocity = activeVoice.triggerVelocity;
                 releasingVoices[slotToUse].releaseGain = activeVoice.releaseGain;
@@ -820,64 +1276,15 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
             if (currentDataSnapshot != nullptr)
             {
                 activeVoice.sampleData = currentDataSnapshot;
-                activeVoice.clickReadIndex = 0.0;
-
-                // tonalDelay: 正=後ろにずらす(遅延)、負=前にずらす(先行)
-                float tonalDelayMs = apvts.getRawParameterValue("tonalDelay")->load();
-                double tonalOffsetSamples = -(static_cast<double>(tonalDelayMs) / 1000.0) * fileSampleRate;
-                activeVoice.sustainReadIndex = tonalOffsetSamples;
-
-                // layerOffset: 正=後ろにずらす(遅延)
-                float layerOffsetMs = apvts.getRawParameterValue("layerOffset")->load();
-                double layerOffsetSamples = -(static_cast<double>(layerOffsetMs) / 1000.0) * fileSampleRate;
-                activeVoice.layerReadIndex = layerOffsetSamples;
+                initVoiceReadPositions(activeVoice, currentDataSnapshot);
 
                 activeVoice.triggerVelocity = msg.getFloatVelocity();
                 activeVoice.isActive = true;
                 activeVoice.isReleasing = false;
                 activeVoice.releaseGain = 1.0f;
                 activeVoice.currentMidiNote = msg.getNoteNumber();
-                const double baseRate = (activeVoice.sampleData->getSampleRate() > 0.0 && currentSampleRate > 0.0)
+                activeVoice.pitchRatio = (activeVoice.sampleData->getSampleRate() > 0.0 && currentSampleRate > 0.0)
                     ? (activeVoice.sampleData->getSampleRate() / currentSampleRate) : 1.0;
-
-                if (isSamplerMode)
-                {
-                    const float semi = static_cast<float>(msg.getNoteNumber() - samplerRootNote);
-                    samplerCurrentSemi = semi;
-                    if (!samplerStretchOn)
-                    {
-                        activeVoice.pitchRatio = baseRate * std::pow(2.0, static_cast<double>(semi) / 12.0);
-                        samplerUsingStretch = false;
-                        samplerNeedPreroll = false;
-                        samplerActiveLatency = 0;
-                    }
-                    else
-                    {
-                        activeVoice.pitchRatio = baseRate;
-                        samplerUsingStretch = (std::abs(semi) >= 0.01f) && (samplerStretch != nullptr) && !isBeforeMode;
-                        if (samplerUsingStretch)
-                        {
-                            samplerStretch->stretch.reset();
-                            const float limit = juce::jlimit(0.0f, 0.45f, 10000.0f / static_cast<float>(std::max(1.0, currentSampleRate)));
-                            samplerStretch->stretch.setTransposeSemitones(semi, limit);
-                            samplerActiveLatency = std::max(0, samplerStretch->stretch.inputLatency() + samplerStretch->stretch.outputLatency());
-                            samplerNeedPreroll = true;
-                        }
-                        else
-                        {
-                            samplerNeedPreroll = false;
-                            samplerActiveLatency = 0;
-                        }
-                    }
-                    samplerAdsr.noteOn(samplerAtkMs, samplerDecMs, samplerSusLv, samplerRelMs, samplerCurv);
-                }
-                else
-                {
-                    activeVoice.pitchRatio = baseRate;
-                    samplerUsingStretch = false;
-                    samplerNeedPreroll = false;
-                    samplerActiveLatency = 0;
-                }
 
                 activeIsMuting = false;
                 activeMuteGain = 1.0f;
@@ -890,63 +1297,13 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         else if (msg.isNoteOff())
         {
             if (activeVoice.isActive && activeVoice.currentMidiNote == msg.getNoteNumber())
-            {
-                if (isSamplerMode) samplerAdsr.noteOff();
-                else               activeVoice.isReleasing = true;
-            }
+                activeVoice.isReleasing = true;
         }
     }
-
-    float clickHold = apvts.getRawParameterValue("clickLength")->load();
-    float clickCurve = apvts.getRawParameterValue("clickCurve")->load();
-    float transPitchVal = apvts.getRawParameterValue("transPitch")->load();
-    float tonalPitchVal = apvts.getRawParameterValue("tonalPitch")->load();
-    float layerPitchVal = apvts.getRawParameterValue("layerPitch")->load();
-    float relMs = apvts.getRawParameterValue("sustainRelease")->load();
-
-    float transScale = std::pow(2.0f, transPitchVal / 12.0f);
-    float tonalScale = std::pow(2.0f, tonalPitchVal / 12.0f);
-    float layerScale = std::pow(2.0f, layerPitchVal / 12.0f);
 
     float rampSamples = static_cast<float> ((relMs / 1000.0f) * currentSampleRate);
     float dynamicReleaseFactor = std::exp(std::log(0.001f) / std::max(1.0f, rampSamples));
     float muteFactor = std::exp(std::log(0.001f) / std::max(1.0f, static_cast<float>(0.0015 * currentSampleRate)));
-
-    float* transL = transientBlockBuffer.getWritePointer(0);
-    float* transR = numChannels > 1 ? transientBlockBuffer.getWritePointer(1) : nullptr;
-    float* tonalL = tonalBlockBuffer.getWritePointer(0);
-    float* tonalR = numChannels > 1 ? tonalBlockBuffer.getWritePointer(1) : nullptr;
-    float* layerL = layerBlockBuffer.getWritePointer(0);
-    float* layerR = numChannels > 1 ? layerBlockBuffer.getWritePointer(1) : nullptr;
-
-    // サンプラー Stretch モード時のゼロレイテンシ・プリロール (事前確保バッファのみ使用・RT安全)
-    if (isSamplerMode && !isBeforeMode && samplerUsingStretch && samplerNeedPreroll && activeVoice.isActive && samplerStretch != nullptr)
-    {
-        samplerNeedPreroll = false;
-        const float tgPre = (currentSoloMode == 2 || currentSoloMode == 3) ? 0.0f : std::pow(10.0f, apvts.getRawParameterValue("transMixGain")->load() / 20.0f);
-        const float ngPre = (currentSoloMode == 1 || currentSoloMode == 3) ? 0.0f : std::pow(10.0f, apvts.getRawParameterValue("tonalMixGain")->load() / 20.0f);
-        const float lgPre = (currentSoloMode == 1 || currentSoloMode == 2) ? 0.0f : std::pow(10.0f, apvts.getRawParameterValue("layerGain")->load() / 20.0f);
-
-        int remaining = std::min(samplerActiveLatency, 16384);
-        const int maxChunk = samplerPrerollIn.getNumSamples();
-        while (remaining > 0)
-        {
-            const int chunk = std::min(remaining, maxChunk);
-            float* pInL = samplerPrerollIn.getWritePointer(0);
-            float* pInR = samplerPrerollIn.getWritePointer(1);
-            for (int k = 0; k < chunk; ++k)
-            {
-                float vtL = 0.0f, vtR = 0.0f, voL = 0.0f, voR = 0.0f, vlL = 0.0f, vlR = 0.0f;
-                generateVoiceSample(activeVoice, vtL, vtR, voL, voR, vlL, vlR, clickHold, clickCurve, transScale, tonalScale, currentSampleRate);
-                pInL[k] = vtL * tgPre + voL * ngPre + vlL * lgPre;
-                pInR[k] = vtR * tgPre + voR * ngPre + vlR * lgPre;
-            }
-            const float* inPtrs[2] = { samplerPrerollIn.getReadPointer(0), samplerPrerollIn.getReadPointer(1) };
-            float* outPtrs[2] = { samplerPrerollOut.getWritePointer(0), samplerPrerollOut.getWritePointer(1) };
-            samplerStretch->stretch.process(inPtrs, chunk, outPtrs, chunk);
-            remaining -= chunk;
-        }
-    }
 
     for (int sample = 0; sample < numSamples; ++sample)
     {
@@ -1187,51 +1544,6 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         }
     }
 
-    // サンプラーモード: Stretch (リアルタイムピッチ維持) + 高精度カーブ ADSR
-    if (isSamplerMode)
-    {
-        if (samplerUsingStretch && samplerStretch != nullptr)
-        {
-            const int maxDry = std::min(numSamples, samplerDryBuf.getNumSamples());
-            samplerDryBuf.copyFrom(0, 0, buffer, 0, 0, maxDry);
-            if (numChannels > 1)
-                samplerDryBuf.copyFrom(1, 0, buffer, 1, 0, maxDry);
-            else
-                samplerDryBuf.copyFrom(1, 0, buffer, 0, 0, maxDry);
-
-            int pos = 0;
-            constexpr int kStretchChunk = 512;
-            while (pos < maxDry)
-            {
-                const int len = std::min(kStretchChunk, maxDry - pos);
-                const float* inPtrs[2] = { samplerDryBuf.getReadPointer(0) + pos, samplerDryBuf.getReadPointer(1) + pos };
-                float* outPtrs[2] = { samplerWetBuf.getWritePointer(0) + pos, samplerWetBuf.getWritePointer(1) + pos };
-                samplerStretch->stretch.process(inPtrs, len, outPtrs, len);
-                pos += len;
-            }
-
-            buffer.copyFrom(0, 0, samplerWetBuf, 0, 0, maxDry);
-            if (numChannels > 1)
-                buffer.copyFrom(1, 0, samplerWetBuf, 1, 0, maxDry);
-        }
-
-        for (int sample = 0; sample < numSamples; ++sample)
-        {
-            const float env = samplerAdsr.processNextSample();
-            outL[sample] *= env;
-            if (outR != nullptr) outR[sample] *= env;
-        }
-
-        if (!samplerAdsr.isActive() && activeVoice.isActive)
-        {
-            activeVoice.reset();
-            activeIsMuting = false;
-            activeMuteGain = 1.0f;
-            samplerUsingStretch = false;
-            samplerActiveLatency = 0;
-        }
-    }
-
     fullMixChain.process(buffer);
 
     for (int l = 0; l < 4; ++l)
@@ -1328,19 +1640,38 @@ void AnatomyAudioProcessor::updateLiveTelemetryRT(const juce::AudioBuffer<float>
     atomicMaxStore(meterPeakL, pkL);
     atomicMaxStore(meterPeakR, pkR);
 
-    if (activeVoice.isActive && fileSr > 0.0)
+    const VoiceState* telVoice = activeVoice.isActive ? &activeVoice : nullptr;
+    double latOff = 0.0;
+    if (getSeparationMode() == SeparationMode::Sampler)
+    {
+        uint64_t bestStamp = 0;
+        telVoice = nullptr;
+        for (const auto& sv : samplerVoices)
+        {
+            if (sv.core.isActive && sv.ageStamp >= bestStamp)
+            {
+                bestStamp = sv.ageStamp;
+                telVoice = &sv.core;
+                latOff = sv.usingStretch ? static_cast<double>(sv.activeLatency) : 0.0;
+            }
+        }
+    }
+
+    if (telVoice != nullptr && fileSr > 0.0)
     {
         const double msPerSmp = 1000.0 / fileSr;
-        const auto* sd = activeVoice.sampleData;
+        const auto* sd = telVoice->sampleData;
         const float effTransScale = (!isBefore && sd != nullptr && !sd->isTransPitchBaked()) ? transScale : 1.0f;
         const float effTonalScale = (!isBefore && sd != nullptr && !sd->isTonalPitchBaked()) ? tonalScale : 1.0f;
         const float effLayerScale = (!isBefore && sd != nullptr && !sd->isLayerPitchBaked()) ? layerScale : 1.0f;
 
-        const double latOff = (getSeparationMode() == SeparationMode::Sampler && samplerUsingStretch)
-                            ? static_cast<double>(samplerActiveLatency) : 0.0;
-        const double adjClickIdx = std::max(0.0, activeVoice.clickReadIndex - latOff);
-        const double adjSusIdx   = activeVoice.sustainReadIndex - latOff;
-        const double adjLayIdx   = activeVoice.layerReadIndex - latOff;
+        const double fmStartMs = (fullMixEndOffsetMs.load(std::memory_order_relaxed) > 0.0f)
+                               ? static_cast<double>(fullMixStartOffsetMs.load(std::memory_order_relaxed))
+                               : 0.0;
+        const double minClickIdx = (fmStartMs * 0.001) * fileSr;
+        const double adjClickIdx = std::max(minClickIdx, telVoice->clickReadIndex - latOff);
+        const double adjSusIdx   = telVoice->sustainReadIndex - latOff;
+        const double adjLayIdx   = telVoice->layerReadIndex - latOff;
 
         const float fullMs = static_cast<float>(adjClickIdx * msPerSmp);
         const float trMs   = transStartOffsetMs.load(std::memory_order_relaxed)
@@ -1480,9 +1811,12 @@ void AnatomyAudioProcessor::generateVoiceSample(VoiceState& voice,
             voice.layerReadIndex += voice.pitchRatio;
         }
 
-        if (voice.clickReadIndex < 32.0)
+        // PicoSampler 準拠: Start 位置が波形の途中でも確実に効く 2.0ms raised-cosine フェードイン
+        const double declickLenSmp = std::max(16.0, 0.002 * std::max(1000.0, hostSampleRate));
+        if (voice.elapsedSamples < declickLenSmp)
         {
-            float declickAtk = static_cast<float>(std::max(0.0, voice.clickReadIndex / 32.0));
+            const float t = static_cast<float>(std::max(0.0, voice.elapsedSamples / declickLenSmp));
+            const float declickAtk = 0.5f - 0.5f * std::cos(t * juce::MathConstants<float>::pi);
             outTransL *= declickAtk; outTransR *= declickAtk;
             outTonalL *= declickAtk; outTonalR *= declickAtk;
             outLayerL *= declickAtk; outLayerR *= declickAtk;
@@ -1490,6 +1824,7 @@ void AnatomyAudioProcessor::generateVoiceSample(VoiceState& voice,
 
         voice.clickReadIndex += voice.pitchRatio;
         voice.sustainReadIndex += voice.pitchRatio;
+        voice.elapsedSamples += 1.0;
         return;
     }
 
@@ -1590,10 +1925,12 @@ void AnatomyAudioProcessor::generateVoiceSample(VoiceState& voice,
         outLayerR = r * layerGain * voiceEnv;
     }
 
-    // ノートオン時の 32 サンプル・ディクリックフェードイン
-    if (voice.clickReadIndex < 32.0)
+    // ノートオン時の 2.0ms raised-cosine エッジフェードイン (Start オフセット位置に関わらず確実に適用)
+    const double declickLenSmp = std::max(16.0, 0.002 * std::max(1000.0, hostSampleRate));
+    if (voice.elapsedSamples < declickLenSmp)
     {
-        const float declickAtk = static_cast<float>(std::max(0.0, voice.clickReadIndex / 32.0));
+        const float t = static_cast<float>(std::max(0.0, voice.elapsedSamples / declickLenSmp));
+        const float declickAtk = 0.5f - 0.5f * std::cos(t * juce::MathConstants<float>::pi);
         outTransL *= declickAtk; outTransR *= declickAtk;
         outTonalL *= declickAtk; outTonalR *= declickAtk;
         outLayerL *= declickAtk; outLayerR *= declickAtk;
@@ -1624,8 +1961,12 @@ void AnatomyAudioProcessor::generateVoiceSample(VoiceState& voice,
 
             if (fOutMs > 0.05f && remMs < static_cast<double>(fOutMs))
                 fGain *= calculateFadeGain(static_cast<float>(remMs / static_cast<double>(fOutMs)), fOutTen);
-            else if (fOutMs <= 0.05f && remMs < 1.5)
-                fGain *= static_cast<float>(remMs / 1.5);
+            else if (fOutMs <= 0.05f && remMs < 3.0)
+            {
+                // PicoSampler edgeFadeOutMs=3.0 準拠 raised-cosine 終端フェード
+                const float t = static_cast<float>(juce::jlimit(0.0, 1.0, remMs / 3.0));
+                fGain *= 0.5f - 0.5f * std::cos(t * juce::MathConstants<float>::pi);
+            }
 
             outTransL *= fGain; outTransR *= fGain;
             outTonalL *= fGain; outTonalR *= fGain;
@@ -1636,6 +1977,7 @@ void AnatomyAudioProcessor::generateVoiceSample(VoiceState& voice,
     voice.clickReadIndex   += voice.pitchRatio;
     voice.sustainReadIndex += voice.pitchRatio;
     voice.layerReadIndex   += voice.pitchRatio;
+    voice.elapsedSamples   += 1.0;
 }
 
 void AnatomyAudioProcessor::setOffsetsFromUI(int laneIndex, float startMs, float endMs, bool triggerRender) noexcept
