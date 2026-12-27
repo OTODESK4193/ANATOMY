@@ -44,8 +44,62 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
     formatManager.registerBasicFormats();
     setLookAndFeel(&arcLookAndFeel);
 
-    // --- 1段目: ヘッダーボタン ---
+    // --- 1段目: ヘッダーボタン + Preset & A/B バー ---
+    audioProcessor.initABSnapshotsIfNeeded();
+
+    prevPresetBtn.setTooltip("Previous saved preset");
+    prevPresetBtn.onClick = [this] { navigatePreset(false); };
+    nextPresetBtn.setTooltip("Next saved preset");
+    nextPresetBtn.onClick = [this] { navigatePreset(true); };
+
+    presetBtn.setTooltip("Browse / Load / Delete / Manage plugin presets (.anat)");
+    presetBtn.onClick = [this] { openPresetMenu(); };
+
+    savePresetBtn.setTooltip("Save current state as a preset (Lightweight Ref or Portable Embed Audio)");
+    savePresetBtn.onClick = [this] { openSavePresetDialog(); };
+
+    abBtnA.setTooltip("Switch to snapshot A (right-click to copy A <-> B)");
+    abBtnA.onClick = [this] {
+        audioProcessor.switchABSlot(0);
+        fxRackView.syncFromProcessorLayout();
+        updateSoloButtonStates();
+        updatePresetBarState();
+        repaint();
+    };
+    abBtnB.setTooltip("Switch to snapshot B (right-click to copy A <-> B)");
+    abBtnB.onClick = [this] {
+        audioProcessor.switchABSlot(1);
+        fxRackView.syncFromProcessorLayout();
+        updateSoloButtonStates();
+        updatePresetBarState();
+        repaint();
+    };
+
+    class ABContextMouseListener final : public juce::MouseListener
+    {
+    public:
+        ABContextMouseListener(std::function<void(int)> cb, int slot) : callback(std::move(cb)), slotIdx(slot) {}
+        void mouseDown(const juce::MouseEvent& e) override
+        {
+            if (e.mods.isRightButtonDown() && callback) callback(slotIdx);
+        }
+        std::function<void(int)> callback;
+        int slotIdx = 0;
+    };
+    abMouseListenerA = std::make_unique<ABContextMouseListener>([this](int s) { showABContextMenu(s); }, 0);
+    abMouseListenerB = std::make_unique<ABContextMouseListener>([this](int s) { showABContextMenu(s); }, 1);
+    abBtnA.addMouseListener(abMouseListenerA.get(), false);
+    abBtnB.addMouseListener(abMouseListenerB.get(), false);
+
+    addAndMakeVisible(prevPresetBtn);
+    addAndMakeVisible(presetBtn);
+    addAndMakeVisible(nextPresetBtn);
+    addAndMakeVisible(savePresetBtn);
+    addAndMakeVisible(abBtnA);
+    addAndMakeVisible(abBtnB);
+
     applyHeaderButtonTheme();
+    updatePresetBarState();
 
     initButton.setTooltip("Clear all lanes and initialize plugin state");
     initButton.onClick = [this]
@@ -233,6 +287,7 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
     addChildComponent(expandedWaveform);
 
     updateSoloButtonStates();
+    lastFxLayoutRevision = audioProcessor.getFxLayoutRevision();
 
     lastSeenSeparationGen = audioProcessor.getSeparationGeneration();
     juce::AudioBuffer<float> initFull, initTrans, initTonal, initLayer;
@@ -274,6 +329,10 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
 AnatomyAudioProcessorEditor::~AnatomyAudioProcessorEditor()
 {
     stopTimer();
+    abBtnA.removeMouseListener(abMouseListenerA.get());
+    abBtnB.removeMouseListener(abMouseListenerB.get());
+    abMouseListenerA.reset();
+    abMouseListenerB.reset();
     tooltipWindow.reset();
     removeAllChildren();
     setLookAndFeel(nullptr);
@@ -286,14 +345,262 @@ void AnatomyAudioProcessorEditor::applyHeaderButtonTheme()
         b.setColour(juce::TextButton::textColourOffId, c);
     };
 
-    styleBtn(initButton,  AnatomyColors::rose);
-    styleBtn(loadButton,  AnatomyColors::accentTransient);
-    styleBtn(resetButton, AnatomyColors::textDim);
-    styleBtn(scaleButton, AnatomyColors::accentFull);
+    styleBtn(presetBtn,     AnatomyColors::text);
+    styleBtn(savePresetBtn, AnatomyColors::accentFull);
+    styleBtn(initButton,    AnatomyColors::rose);
+    styleBtn(loadButton,    AnatomyColors::accentTransient);
+    styleBtn(resetButton,   AnatomyColors::textDim);
+    styleBtn(scaleButton,   AnatomyColors::accentFull);
 
     themeCombo.setColour(juce::ComboBox::backgroundColourId, AnatomyColors::knobTrack);
     themeCombo.setColour(juce::ComboBox::textColourId, AnatomyColors::text);
     themeCombo.setColour(juce::ComboBox::outlineColourId, AnatomyColors::panelLine);
+
+    updatePresetBarState();
+}
+
+void AnatomyAudioProcessorEditor::updatePresetBarState()
+{
+    const auto pf = audioProcessor.getCurrentPresetFile();
+    if (pf.existsAsFile())
+    {
+        const bool embedded = PresetManager::isPresetEmbedded(pf);
+        presetBtn.setButtonText((embedded ? "* " : "") + pf.getFileNameWithoutExtension());
+        presetBtn.setTooltip(pf.getFileNameWithoutExtension()
+                             + (embedded ? " [Portable / Embedded Audio]" : " [Lightweight / File Path Ref]"));
+    }
+    else
+    {
+        presetBtn.setButtonText("PRESET");
+        presetBtn.setTooltip("Browse / Load / Delete / Manage plugin presets (.anat)");
+    }
+
+    const int active = audioProcessor.getActiveABSlot();
+    auto styleAB = [](juce::TextButton& b, bool isOn) {
+        if (isOn)
+        {
+            const juce::Colour bg = AnatomyColors::accentFull;
+            b.setColour(juce::TextButton::buttonColourId, bg);
+            b.setColour(juce::TextButton::textColourOffId, AnatomyColors::contrastTextFor(bg));
+        }
+        else
+        {
+            b.setColour(juce::TextButton::buttonColourId, AnatomyColors::knobTrack);
+            b.setColour(juce::TextButton::textColourOffId, AnatomyColors::textDim);
+        }
+    };
+    styleAB(abBtnA, active == 0);
+    styleAB(abBtnB, active == 1);
+}
+
+void AnatomyAudioProcessorEditor::showABContextMenu(int clickedSlot)
+{
+    juce::PopupMenu menu;
+    menu.addItem(1, "Copy A -> B");
+    menu.addItem(2, "Copy B -> A");
+    menu.addSeparator();
+    menu.addItem(3, clickedSlot == 0 ? "Switch to A" : "Switch to B");
+
+    auto* target = (clickedSlot == 0) ? &abBtnA : &abBtnB;
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(target),
+        [this, clickedSlot](int res) {
+            if (res == 1)      audioProcessor.copyABSlot(0, 1);
+            else if (res == 2) audioProcessor.copyABSlot(1, 0);
+            else if (res == 3)
+            {
+                audioProcessor.switchABSlot(clickedSlot);
+                fxRackView.syncFromProcessorLayout();
+                updateSoloButtonStates();
+            }
+            updatePresetBarState();
+            repaint();
+        });
+}
+
+void AnatomyAudioProcessorEditor::openPresetMenu()
+{
+    auto files = PresetManager::listPresetFiles();
+    const auto cur = audioProcessor.getCurrentPresetFile();
+
+    juce::PopupMenu menu;
+    menu.addSectionHeader("USER PRESETS (.anat)");
+    if (files.empty())
+    {
+        menu.addItem(9000, "(No presets saved yet)", false);
+    }
+    else
+    {
+        for (int i = 0; i < static_cast<int>(files.size()); ++i)
+        {
+            const auto& f = files[static_cast<size_t>(i)];
+            const bool isCurrent = (f == cur);
+            const bool emb = PresetManager::isPresetEmbedded(f);
+            juce::String label = f.getFileNameWithoutExtension() + (emb ? "  [EMB]" : "  [REF]");
+            menu.addItem(1 + i, label, true, isCurrent);
+        }
+    }
+
+    menu.addSeparator();
+    menu.addItem(8001, "Save Preset...");
+    menu.addItem(8002, "Save As Portable (Embed Audio)...");
+    if (cur.existsAsFile())
+        menu.addItem(8003, "Delete \"" + cur.getFileNameWithoutExtension() + "\"");
+    menu.addItem(8004, "Open Presets Folder");
+    menu.addItem(8005, "Export Preset File...");
+    menu.addItem(8006, "Import Preset File...");
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&presetBtn),
+        [this, files](int res) {
+            if (res <= 0) return;
+            if (res >= 1 && res <= static_cast<int>(files.size()))
+            {
+                loadPresetFileWithRefresh(files[static_cast<size_t>(res - 1)]);
+                return;
+            }
+            if (res == 8001) { openSavePresetDialog(); return; }
+            if (res == 8002)
+            {
+                auto* aw = new juce::AlertWindow("Save Portable Preset",
+                    "Saves parameters, FX layout, and embedded audio buffers inside the preset.",
+                    juce::MessageBoxIconType::NoIcon, this);
+                auto defName = audioProcessor.getCurrentPresetFile().existsAsFile()
+                             ? audioProcessor.getCurrentPresetFile().getFileNameWithoutExtension()
+                             : juce::String("My Anatomy Patch");
+                aw->addTextEditor("name", defName, "Preset Name:");
+                aw->addButton("Save Portable", 1, juce::KeyPress(juce::KeyPress::returnKey));
+                aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+                juce::Component::SafePointer<AnatomyAudioProcessorEditor> safeThis(this);
+                juce::Component::SafePointer<juce::AlertWindow> safeAw(aw);
+                aw->enterModalState(true, juce::ModalCallbackFunction::create([safeThis, safeAw](int r) {
+                    if (r == 1 && safeThis != nullptr && safeAw != nullptr)
+                    {
+                        auto nm = safeAw->getTextEditorContents("name").trim();
+                        if (nm.isNotEmpty())
+                        {
+                            auto outFile = PresetManager::makePresetFile(nm);
+                            safeThis->audioProcessor.savePresetToFile(outFile, true);
+                            safeThis->updatePresetBarState();
+                        }
+                    }
+                }), true);
+                return;
+            }
+            if (res == 8003)
+            {
+                auto targetFile = audioProcessor.getCurrentPresetFile();
+                if (targetFile.existsAsFile())
+                {
+                    confirmThen("Delete Preset",
+                        juce::String::fromUTF8("プリセット「") + targetFile.getFileNameWithoutExtension() + juce::String::fromUTF8("」を削除しますか？"),
+                        [this, targetFile] {
+                            targetFile.moveToTrash();
+                            audioProcessor.setCurrentPresetFile({});
+                            updatePresetBarState();
+                        });
+                }
+                return;
+            }
+            if (res == 8004)
+            {
+                PresetManager::getPresetsDirectory().revealToUser();
+                return;
+            }
+            if (res == 8005)
+            {
+                fileChooser = std::make_unique<juce::FileChooser>(
+                    "Export ANATOMY Preset (.anat)",
+                    PresetManager::getPresetsDirectory().getChildFile("MyPreset.anat"),
+                    "*.anat");
+                fileChooser->launchAsync(
+                    juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                    [this](const juce::FileChooser& fc) {
+                        auto f = fc.getResult();
+                        if (f != juce::File())
+                        {
+                            if (!f.hasFileExtension(".anat")) f = f.withFileExtension(".anat");
+                            audioProcessor.savePresetToFile(f, true);
+                            updatePresetBarState();
+                        }
+                    });
+                return;
+            }
+            if (res == 8006)
+            {
+                fileChooser = std::make_unique<juce::FileChooser>(
+                    "Import ANATOMY Preset (.anat)",
+                    PresetManager::getPresetsDirectory(),
+                    "*.anat");
+                fileChooser->launchAsync(
+                    juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                    [this](const juce::FileChooser& fc) {
+                        auto f = fc.getResult();
+                        if (f.existsAsFile())
+                            loadPresetFileWithRefresh(f);
+                    });
+                return;
+            }
+        });
+}
+
+void AnatomyAudioProcessorEditor::openSavePresetDialog()
+{
+    auto* aw = new juce::AlertWindow("Save Preset",
+        "Lightweight (default) stores settings + file path references.\nCheck Embed Audio for a portable self-contained preset.",
+        juce::MessageBoxIconType::NoIcon, this);
+
+    const auto cur = audioProcessor.getCurrentPresetFile();
+    const juce::String defName = cur.existsAsFile()
+                               ? cur.getFileNameWithoutExtension()
+                               : (audioProcessor.getLastLoadedFile(0).existsAsFile()
+                                  ? audioProcessor.getLastLoadedFile(0).getFileNameWithoutExtension()
+                                  : juce::String("Untitled"));
+
+    aw->addTextEditor("name", defName, "Preset Name:");
+    aw->addComboBox("mode", { "Lightweight (Path Reference)", "Portable (Embed Audio)" }, "Save Mode:");
+    aw->getComboBoxComponent("mode")->setSelectedItemIndex(0, juce::dontSendNotification);
+    aw->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<AnatomyAudioProcessorEditor> safeThis(this);
+    juce::Component::SafePointer<juce::AlertWindow> safeAw(aw);
+    aw->enterModalState(true, juce::ModalCallbackFunction::create([safeThis, safeAw](int r) {
+        if (r == 1 && safeThis != nullptr && safeAw != nullptr)
+        {
+            const auto name = safeAw->getTextEditorContents("name").trim();
+            const bool embed = (safeAw->getComboBoxComponent("mode")->getSelectedItemIndex() == 1);
+            if (name.isNotEmpty())
+            {
+                const auto target = PresetManager::makePresetFile(name);
+                if (safeThis->audioProcessor.savePresetToFile(target, embed))
+                    safeThis->updatePresetBarState();
+            }
+        }
+    }), true);
+}
+
+void AnatomyAudioProcessorEditor::loadPresetFileWithRefresh(const juce::File& file)
+{
+    if (!audioProcessor.loadPresetFromFile(file, formatManager))
+        return;
+
+    lastFxLayoutRevision = audioProcessor.getFxLayoutRevision();
+    fxRackView.syncFromProcessorLayout();
+    updateSoloButtonStates();
+    transientLane.refreshCustomSampleLabel();
+    tonalLane.refreshCustomSampleLabel();
+    layerLane.refreshCustomSampleLabel();
+    transientLane.requestAutoFit();
+    separationBar.syncFromProcessor(true);
+    updatePresetBarState();
+    wasProcessing = audioProcessor.isCurrentlyProcessing();
+    repaint();
+}
+
+void AnatomyAudioProcessorEditor::navigatePreset(bool isNext)
+{
+    const auto nextFile = PresetManager::getNeighborPreset(audioProcessor.getCurrentPresetFile(), isNext);
+    if (nextFile.existsAsFile())
+        loadPresetFileWithRefresh(nextFile);
 }
 
 void AnatomyAudioProcessorEditor::cycleWindowScale()
@@ -326,8 +633,12 @@ void AnatomyAudioProcessorEditor::resetAllParameters()
 
     fxRackView.resetAllSlotsToDefault();
 
+    for (int l = 1; l <= 3; ++l)
+        audioProcessor.setLaneLocked(l, false);
+    audioProcessor.setCurrentPresetFile({});
     audioProcessor.setSoloMode(0);
     updateSoloButtonStates();
+    updatePresetBarState();
 
     transientLane.resetCustomSampleState();
     tonalLane.resetCustomSampleState();
@@ -355,8 +666,12 @@ void AnatomyAudioProcessorEditor::initializeAllLanes()
         param->setValueNotifyingHost(param->getDefaultValue());
 
     fxRackView.resetAllSlotsToDefault();
+    for (int l = 1; l <= 3; ++l)
+        audioProcessor.setLaneLocked(l, false);
+    audioProcessor.setCurrentPresetFile({});
     audioProcessor.setSoloMode(0);
     updateSoloButtonStates();
+    updatePresetBarState();
     fullMixLane.resetBeforeState();
 
     audioProcessor.clearAllSamples();
@@ -424,6 +739,19 @@ void AnatomyAudioProcessorEditor::timerCallback()
 {
     audioProcessor.handleAsyncReanalysis();
     audioProcessor.flushPendingExports();
+
+    const uint64_t curRev = audioProcessor.getFxLayoutRevision();
+    if (curRev != lastFxLayoutRevision)
+    {
+        lastFxLayoutRevision = curRev;
+        fxRackView.syncFromProcessorLayout();
+        updateSoloButtonStates();
+        transientLane.refreshCustomSampleLabel();
+        tonalLane.refreshCustomSampleLabel();
+        layerLane.refreshCustomSampleLabel();
+        updatePresetBarState();
+    }
+
     separationBar.syncFromProcessor();
     fxRackView.synchronizeDetailsFromParameters();
 
@@ -700,19 +1028,28 @@ void AnatomyAudioProcessorEditor::paint(juce::Graphics& g)
         g.strokePath(pTo, juce::PathStrokeType(1.4f));
 
         // タイトルロゴ
-        g.setFont(AnatomyColors::uiFont(20.0f, true));
+        g.setFont(AnatomyColors::uiFont(19.0f, true));
         juce::ColourGradient titleGrad(AnatomyColors::text, 48.0f, 10.0f,
-                                       AnatomyColors::accentTransient.interpolatedWith(AnatomyColors::text, 0.45f), 200.0f, 28.0f, false);
+                                       AnatomyColors::accentTransient.interpolatedWith(AnatomyColors::text, 0.45f), 192.0f, 28.0f, false);
         g.setGradientFill(titleGrad);
-        g.drawText("A N A T O M Y", 49, 8, 175, 22, juce::Justification::centredLeft);
+        g.drawText("A N A T O M Y", 48, 8, 156, 22, juce::Justification::centredLeft);
 
-        g.setFont(AnatomyColors::monoFont(8.4f, false));
+        g.setFont(AnatomyColors::monoFont(7.8f, false));
         g.setColour(AnatomyColors::textDim);
-        g.drawText("OTODESK // SPLICE LAB  V" ANATOMY_VERSION_STRING, 50, 32, 195, 13, juce::Justification::centredLeft);
+        g.drawText("OTODESK // SPLICE LAB V" ANATOMY_VERSION_STRING, 49, 32, 160, 13, juce::Justification::centredLeft);
+    }
+
+    // --- Preset & A/B バー背景フレーム ---
+    if (!headerPresetFrameRect.isEmpty())
+    {
+        const auto pf = headerPresetFrameRect.toFloat();
+        AnatomyDraw::drawRecessedWell(g, pf, 4.0f);
+        g.setColour(AnatomyColors::panelLine);
+        g.drawRoundedRectangle(pf.reduced(0.5f), 4.0f, 0.8f);
     }
 
     // --- 中央: OLED テレメトリディスプレイ ---
-    if (headerOledRect.getWidth() > 120)
+    if (headerOledRect.getWidth() > 110)
     {
         const auto oledF = headerOledRect.toFloat();
         AnatomyDraw::drawRecessedWell(g, oledF, 4.5f);
@@ -732,16 +1069,22 @@ void AnatomyAudioProcessorEditor::paint(juce::Graphics& g)
         g.setColour(stateCol);
         g.fillEllipse(ledX - 2.0f, ledY - 2.0f, 4.0f, 4.0f);
 
-        g.setFont(AnatomyColors::monoFont(8.8f, true));
+        const int stateW = (headerOledRect.getWidth() < 185) ? 56 : 74;
+        g.setFont(AnatomyColors::monoFont(8.4f, true));
         g.setColour(stateCol);
-        g.drawText(hudStatus, static_cast<int>(ledX) + 7, headerOledRect.getY() + 3, 96, 14,
-                   juce::Justification::centredLeft, false);
+        g.drawText(hudStatus, static_cast<int>(ledX) + 6, headerOledRect.getY() + 3, stateW, 14,
+                   juce::Justification::centredLeft, true);
 
-        g.setFont(AnatomyColors::monoFont(8.6f, false));
+        const juce::String rightTele = (headerOledRect.getWidth() >= 225)
+                                     ? ("SR " + hudSr + "  LEN " + hudLength)
+                                     : ((headerOledRect.getWidth() >= 180)
+                                        ? (hudSr + " " + hudLength)
+                                        : ("LEN " + hudLength));
+        g.setFont(AnatomyColors::monoFont(8.2f, false));
         g.setColour(AnatomyColors::text.withAlpha(0.84f));
-        g.drawText("SR " + hudSr + "   LEN " + hudLength,
-                   headerOledRect.getX() + 106, headerOledRect.getY() + 3,
-                   std::max(40, headerOledRect.getWidth() - 114), 14,
+        g.drawText(rightTele,
+                   headerOledRect.getX() + 16 + stateW, headerOledRect.getY() + 3,
+                   std::max(36, headerOledRect.getWidth() - (22 + stateW)), 14,
                    juce::Justification::centredRight, true);
 
         // 微細水平仕切り
@@ -851,25 +1194,42 @@ void AnatomyAudioProcessorEditor::paint(juce::Graphics& g)
 void AnatomyAudioProcessorEditor::resized()
 {
     // --- 1段目: ヘッダー右側コントロール ---
-    // [INIT 46] [LOAD 52] [◀ 22] [▶ 22] [RST 38] [100% 44] [THEME 94]
+    // [INIT 38] [LOAD 44] [◀ 20] [▶ 20] [RST 34] [100% 40] [THEME 90]
     int hX = getWidth() - kMargin;
-    const int btnY = 15;
+    const int btnY = 16;
     const int btnH = 24;
 
-    hX -= 94; themeCombo.setBounds(hX, btnY, 94, btnH);
-    hX -= (6 + 44); scaleButton.setBounds(hX, btnY, 44, btnH);
-    hX -= (6 + 38); resetButton.setBounds(hX, btnY, 38, btnH);
-    hX -= (8 + 22); nextLoadBtn.setBounds(hX, btnY, 22, btnH);
-    hX -= (2 + 22); prevLoadBtn.setBounds(hX, btnY, 22, btnH);
-    hX -= (4 + 52); loadButton.setBounds(hX, btnY, 52, btnH);
-    hX -= (6 + 46); initButton.setBounds(hX, btnY, 46, btnH);
+    hX -= 90; themeCombo.setBounds(hX, btnY, 90, btnH);
+    hX -= (4 + 40); scaleButton.setBounds(hX, btnY, 40, btnH);
+    hX -= (4 + 34); resetButton.setBounds(hX, btnY, 34, btnH);
+    hX -= (6 + 20); nextLoadBtn.setBounds(hX, btnY, 20, btnH);
+    hX -= (2 + 20); prevLoadBtn.setBounds(hX, btnY, 20, btnH);
+    hX -= (3 + 44); loadButton.setBounds(hX, btnY, 44, btnH);
+    hX -= (4 + 38); initButton.setBounds(hX, btnY, 38, btnH);
 
-    // メーター (幅 118px) と OLED ディスプレイ (残余幅すべて)
-    const int meterW = 118;
-    const int meterRight = hX - 10;
+    // --- Preset & A/B バー (ロゴ右側) ---
+    const bool compactHdr = (getWidth() < 1040);
+    const int presetNameW = compactHdr ? 76 : 96;
+    const int saveW       = compactHdr ? 34 : 38;
+    const int pX0 = 212;
+    int pX = pX0 + 4;
+    const int pY = 16;
+    const int pH = 24;
+
+    prevPresetBtn.setBounds(pX, pY, 18, pH); pX += 20;
+    presetBtn.setBounds(pX, pY, presetNameW, pH); pX += presetNameW + 2;
+    nextPresetBtn.setBounds(pX, pY, 18, pH); pX += 22;
+    savePresetBtn.setBounds(pX, pY, saveW, pH); pX += saveW + 4;
+    abBtnA.setBounds(pX, pY, 21, pH); pX += 22;
+    abBtnB.setBounds(pX, pY, 21, pH); pX += 25;
+    headerPresetFrameRect = juce::Rectangle<int>(pX0, 9, pX - pX0, 38);
+
+    // メーターと OLED ディスプレイ (残余幅すべて)
+    const int meterW = compactHdr ? 84 : 102;
+    const int meterRight = hX - 8;
     headerMeterRect = juce::Rectangle<int>(meterRight - meterW, 9, meterW, 38);
 
-    const int oledLeft = 246;
+    const int oledLeft = headerPresetFrameRect.getRight() + 8;
     const int oledW = std::max(0, headerMeterRect.getX() - 8 - oledLeft);
     headerOledRect = juce::Rectangle<int>(oledLeft, 9, oledW, 38);
 

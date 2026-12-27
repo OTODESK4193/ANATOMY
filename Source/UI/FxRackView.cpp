@@ -18,15 +18,13 @@ FxRackView::FxRackView(AnatomyAudioProcessor& p) : proc(p)
         for (int s = 0; s < kNumSlots; ++s)
             laneSlotTypes[(size_t)r][(size_t)s] = -1;
 
-    // プロセッサに既存の初期エフェクト順序があればスロットに展開
+    // プロセッサのスロット配置 (既定 S06 Limiter / 復元済みレイアウト) をそのまま展開
     for (int r = 0; r < 4; ++r)
     {
         TargetRoute rt = (r == 0) ? TargetRoute::Transient :
                          (r == 1) ? TargetRoute::Tonal :
                          (r == 2) ? TargetRoute::FullMix : TargetRoute::Layer;
-        const auto& order = proc.getEffectOrder(rt);
-        for (size_t i = 0; i < order.size() && i < (size_t)kNumSlots; ++i)
-            laneSlotTypes[(size_t)r][i] = order[i];
+        laneSlotTypes[(size_t)r] = proc.getLaneSlotLayout(rt);
     }
 
     // タブボタン設定
@@ -236,6 +234,7 @@ void FxRackView::swapSlots(int a, int b)
                 newOrder.push_back(t);
         }
     }
+    proc.setLaneSlotLayout(activeRoute, laneSlotTypes[(size_t)routeIdx]);
     proc.updateRouteOrder(activeRoute, newOrder);
     selectSlot(b);
 }
@@ -273,6 +272,7 @@ void FxRackView::handleSlotTypeChanged(int slot)
         if (fx != nullptr) fx->setActive(inChain);
     }
 
+    proc.setLaneSlotLayout(activeRoute, laneSlotTypes[(size_t)routeIdx]);
     proc.updateRouteOrder(activeRoute, newOrder);
     rebuildDetails();
 }
@@ -1013,19 +1013,27 @@ void FxRackView::resized()
     layoutDetails();
 }
 
-void FxRackView::resetAllSlotsToDefault()
+void FxRackView::syncFromProcessorLayout()
 {
     for (int r = 0; r < 4; ++r)
     {
-        for (int s = 0; s < kNumSlots; ++s)
-            laneSlotTypes[(size_t)r][(size_t)s] = -1; // 全スロットを NONE に設定
         TargetRoute rt = (r == 0) ? TargetRoute::Transient :
                          (r == 1) ? TargetRoute::Tonal :
                          (r == 2) ? TargetRoute::FullMix : TargetRoute::Layer;
-        proc.updateRouteOrder(rt, {}); // プロセッサのエフェクトチェインも空に更新
+        laneSlotTypes[(size_t)r] = proc.getLaneSlotLayout(rt);
     }
-    selectedSlot = 0;
     updateAllCardStates();
+    rebuildDetails();
+    repaint();
+}
+
+void FxRackView::resetAllSlotsToDefault()
+{
+    proc.applyDefaultLimiterOnly();
+    syncFromProcessorLayout();
+    selectedSlot = (activeRoute == TargetRoute::FullMix) ? 5 : 0;
+    for (int i = 0; i < kNumSlots; ++i)
+        cards[(size_t)i]->setSelected(i == selectedSlot);
     rebuildDetails();
     repaint();
 }

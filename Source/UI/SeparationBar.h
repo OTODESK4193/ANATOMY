@@ -200,7 +200,8 @@ public:
 
         const bool modeChanged = (modeIdx != lastModeIndex)
                               || (sampModeIdx != lastSamplerModeIndex)
-                              || (sampPolyIdx != lastSamplerPolyModeIndex);
+                              || (sampPolyIdx != lastSamplerPolyModeIndex)
+                              || (static_cast<int>(processor.getLastSeparatedMode()) != lastSepSrcIndex);
         const bool adsrChanged = (modeIdx == static_cast<int>(SeparationMode::Sampler))
             && (std::abs(atk - lastAtk) > 0.1f || std::abs(dec - lastDec) > 0.1f
                 || std::abs(sus - lastSus) > 0.005f || std::abs(rel - lastRel) > 0.1f
@@ -216,6 +217,7 @@ public:
         lastModeIndex = modeIdx;
         lastSamplerModeIndex = sampModeIdx;
         lastSamplerPolyModeIndex = sampPolyIdx;
+        lastSepSrcIndex = static_cast<int>(processor.getLastSeparatedMode());
         lastProfile = profile;
         lastAtk = atk; lastDec = dec; lastSus = sus; lastRel = rel; lastCrv = crv;
 
@@ -330,10 +332,14 @@ public:
         g.drawText(isSampler ? "SAMPLER ENGINE" : "SPLICE ENGINE", 21, 5, 134, 13, juce::Justification::centredLeft);
 
         g.setFont(AnatomyColors::monoFont(7.8f, false));
-        g.setColour(AnatomyColors::textDim.withAlpha(0.82f));
-        const juce::String rightSub = isSampler ? (lastSamplerModeIndex == 1 ? "STRETCH KEY" : "REPITCH KEY")
-                                    : (isHybrid ? "4D SPECTRAL" : "TIME DOMAIN");
-        g.drawText(rightSub, 158, 5, 104, 13, juce::Justification::centredRight);
+        const juce::String rightSub = isSampler
+            ? (lastSepSrcIndex == static_cast<int>(SeparationMode::TimeDomain) ? "SRC: TIME" : "SRC: HYBRID")
+            : (isHybrid ? "4D SPECTRAL" : "TIME DOMAIN");
+        g.setColour(isSampler ? AnatomyColors::emphasisColour(
+                                    lastSepSrcIndex == static_cast<int>(SeparationMode::TimeDomain)
+                                        ? AnatomyColors::accentTransient : AnatomyColors::accentFull, 0.10f)
+                              : AnatomyColors::textDim.withAlpha(0.82f));
+        g.drawText(rightSub, 152, 5, 110, 13, juce::Justification::centredRight);
 
         // 3セグメントスイッチ背後のリセスド溝
         const juce::Rectangle<float> segWell(10.0f, 20.0f, 254.0f, 25.0f);
@@ -622,6 +628,7 @@ private:
     int lastModeIndex = -1;
     int lastSamplerModeIndex = -1;
     int lastSamplerPolyModeIndex = -1;
+    int lastSepSrcIndex = -1;
     float lastAtk = 2.0f, lastDec = 250.0f, lastSus = 1.0f, lastRel = 180.0f, lastCrv = 0.0f;
     SeparationProfile lastProfile;
 

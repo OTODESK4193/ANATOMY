@@ -114,6 +114,65 @@ public:
         return 1; // 0: Mono, 1: Poly (12 voices)
     }
 
+    SeparationMode getLastSeparatedMode() const noexcept
+    {
+        return static_cast<SeparationMode>(lastSeparatedModeAtomic.load(std::memory_order_acquire));
+    }
+
+    bool hasLoadedUserState() const noexcept { return stateLoadedFromHost.load(std::memory_order_acquire); }
+    uint64_t getFxLayoutRevision() const noexcept { return fxLayoutRevision.load(std::memory_order_acquire); }
+
+    std::array<int, 6> getLaneSlotLayout(TargetRoute route) const noexcept
+    {
+        const int ri = (route == TargetRoute::Transient) ? 0
+                     : (route == TargetRoute::Tonal)     ? 1
+                     : (route == TargetRoute::FullMix)   ? 2 : 3;
+        return laneSlotLayout[static_cast<size_t>(ri)];
+    }
+
+    void setLaneSlotLayout(TargetRoute route, const std::array<int, 6>& layout) noexcept
+    {
+        const int ri = (route == TargetRoute::Transient) ? 0
+                     : (route == TargetRoute::Tonal)     ? 1
+                     : (route == TargetRoute::FullMix)   ? 2 : 3;
+        laneSlotLayout[static_cast<size_t>(ri)] = layout;
+    }
+
+    void setLaneLocked(int laneIndex, bool locked) noexcept
+    {
+        if (laneIndex >= 1 && laneIndex <= 3)
+            laneLocked[static_cast<size_t>(laneIndex - 1)].store(locked, std::memory_order_release);
+    }
+
+    bool isLaneLocked(int laneIndex) const noexcept
+    {
+        if (laneIndex >= 1 && laneIndex <= 3)
+            return laneLocked[static_cast<size_t>(laneIndex - 1)].load(std::memory_order_acquire);
+        return false;
+    }
+
+    bool isLaneMuted(int laneIndex) const noexcept
+    {
+        if (laneIndex == 1 && cachedTransMute != nullptr) return cachedTransMute->load(std::memory_order_relaxed) >= 0.5f;
+        if (laneIndex == 2 && cachedTonalMute != nullptr) return cachedTonalMute->load(std::memory_order_relaxed) >= 0.5f;
+        if (laneIndex == 3 && cachedLayerMute != nullptr) return cachedLayerMute->load(std::memory_order_relaxed) >= 0.5f;
+        return false;
+    }
+
+    // --- プラグイン内プリセット保存 / 読込 (軽量参照 & 音声同梱ポータブル選択式) ---
+    bool savePresetToFile(const juce::File& file, bool embedAudio);
+    bool loadPresetFromFile(const juce::File& file, juce::AudioFormatManager& fm);
+    juce::File getCurrentPresetFile() const noexcept { return currentPresetFile; }
+    void setCurrentPresetFile(const juce::File& f) noexcept { currentPresetFile = f; }
+
+    // --- 高速非破壊 A/B スナップショット比較 (HPSS 再解析ゼロ・再生中切替可) ---
+    void initABSnapshotsIfNeeded();
+    void switchABSlot(int targetSlot); // 0=A, 1=B
+    void copyABSlot(int srcSlot, int dstSlot);
+    int getActiveABSlot() const noexcept { return activeABSlot; }
+
+    void applyDefaultLimiterOnly();
+
     SeparationProfile getSeparationProfile() const noexcept { return separator.getLastProfile(); }
     SeparationParams buildCurrentSeparationParams() const noexcept;
     uint64_t getSeparationGeneration() const noexcept { return separationGeneration.load(std::memory_order_acquire); }
@@ -297,6 +356,34 @@ private:
     std::atomic<bool> pendingClearVoices{ false };
     std::atomic<uint64_t> separationGeneration{ 0 };
     SeparationMode lastSeparatedMode = SeparationMode::Hybrid4D;
+    std::atomic<int> lastSeparatedModeAtomic{ 1 };
+    std::atomic<bool> stateLoadedFromHost{ false };
+    std::atomic<uint64_t> fxLayoutRevision{ 0 };
+    std::atomic<bool> laneLocked[3] { { false }, { false }, { false } }; // 0=Trans, 1=Tonal, 2=Layer
+    std::array<std::array<int, 6>, 4> laneSlotLayout {{
+        { -1, -1, -1, -1, -1, -1 }, // 0: Transient
+        { -1, -1, -1, -1, -1, -1 }, // 1: Tonal
+        { -1, -1, -1, -1, -1,  5 }, // 2: FullMix (既定で S06 に Limiter)
+        { -1, -1, -1, -1, -1, -1 }  // 3: Layer
+    }};
+
+    struct ABSnapshot
+    {
+        bool valid = false;
+        juce::ValueTree apvtsState;
+        std::vector<int> effectOrders[4];
+        bool effectActive[4][8] {};
+        std::array<std::array<int, 6>, 4> slotLayout {};
+        float startMs[4] {}, endMs[4] {};
+        float fadeInMs[4] {}, fadeOutMs[4] {}, fadeInTen[4] {}, fadeOutTen[4] {};
+        int soloMode = 0;
+    };
+    ABSnapshot abSnapshots[2];
+    int activeABSlot = 0;
+    juce::File currentPresetFile;
+
+    void captureABSnapshot(ABSnapshot& dst);
+    void applyABSnapshot(const ABSnapshot& src);
 
     double fileSampleRate = 44100.0;
     double customTransSampleRate = 44100.0;
@@ -441,6 +528,9 @@ private:
     std::atomic<float>* cachedTransPitchMode = nullptr;
     std::atomic<float>* cachedTonalPitchMode = nullptr;
     std::atomic<float>* cachedLayerPitchMode = nullptr;
+    std::atomic<float>* cachedTransMute = nullptr;
+    std::atomic<float>* cachedTonalMute = nullptr;
+    std::atomic<float>* cachedLayerMute = nullptr;
     std::atomic<float>* cachedSamplerMode     = nullptr;
     std::atomic<float>* cachedSamplerPolyMode = nullptr;
     std::atomic<float>* cachedSamplerRootNote = nullptr;

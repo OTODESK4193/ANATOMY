@@ -85,7 +85,17 @@ public:
         exportBtn.setFileGenerator([this] { return processor.createTemporaryWavForExport(2); });
         addAndMakeVisible(exportBtn);
 
-        // SOLO ボタン
+        // L / M / S (Lock / Mute / Solo) コンパクトボタングループ
+        lockToggle.setToggleState(processor.isLaneLocked(2), juce::dontSendNotification);
+        lockToggle.onClick = [this] {
+            processor.setLaneLocked(2, lockToggle.getToggleState());
+        };
+        addAndMakeVisible(lockToggle);
+
+        addAndMakeVisible(muteToggle);
+        attachMute = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+            processor.apvts, "tonalMute", muteToggle);
+
         soloToggle.onClick = [this] {
             processor.setLaneSolo(2, soloToggle.getToggleState());
             if (onSoloChanged) onSoloChanged();
@@ -170,6 +180,13 @@ public:
     void updateSoloState()
     {
         soloToggle.setToggleState(processor.isLaneSolo(2), juce::dontSendNotification);
+        lockToggle.setToggleState(processor.isLaneLocked(2), juce::dontSendNotification);
+    }
+
+    void refreshCustomSampleLabel()
+    {
+        auto sName = processor.getCustomSampleName(2);
+        browseBtn.setButtonText(sName.isNotEmpty() ? sName : "BROWSE");
     }
 
     void resetCustomSampleState()
@@ -202,10 +219,10 @@ public:
         AnatomyDraw::drawChannelTag(g, 10, 5, "CH.04", "TONAL", AnatomyColors::accentTonal, isSelected);
 
         g.setColour(AnatomyColors::panelLine);
-        if (nextBtn.getRight() + 4 < resetBtn.getX())
-            g.fillRect(nextBtn.getRight() + 4, 8, 1, 15);
-        if (exportBtn.getRight() + 4 < soloToggle.getX())
-            g.fillRect(exportBtn.getRight() + 4, 8, 1, 15);
+        if (nextBtn.getRight() + 3 < resetBtn.getX())
+            g.fillRect(nextBtn.getRight() + 3, 8, 1, 15);
+        if (exportBtn.getRight() + 3 < lockToggle.getX())
+            g.fillRect(exportBtn.getRight() + 3, 8, 1, 15);
 
         g.fillRect(10, 30, getWidth() - 20, 1);
     }
@@ -213,18 +230,21 @@ public:
     void resized() override
     {
         const int gIn = 2;
-        const int gOut = 9;
+        const int gOut = 6;
+        const bool tight = (getWidth() < 500);
         int bx = getWidth() - 8;
 
-        bx -= 52; snapToggle.setBounds(bx, 5, 52, 21);
-        bx -= (gIn + 48); soloToggle.setBounds(bx, 5, 48, 21);
-        bx -= (gOut + 46); exportBtn.setBounds(bx, 5, 46, 21);
-        bx -= (gIn + 34); resetBtn.setBounds(bx, 5, 34, 21);
-        bx -= (gOut + 22); nextBtn.setBounds(bx, 5, 22, 21);
-        bx -= (gIn + 22); prevBtn.setBounds(bx, 5, 22, 21);
-        bx -= (gIn + 24); rndBtn.setBounds(bx, 5, 24, 21);
-        bx -= (gIn + 42); dirBtn.setBounds(bx, 5, 42, 21);
-        bx -= (gIn + 54); browseBtn.setBounds(bx, 5, 54, 21);
+        bx -= 48; snapToggle.setBounds(bx, 5, 48, 21);
+        bx -= (gIn + 20); soloToggle.setBounds(bx, 5, 20, 21);
+        bx -= (1 + 20);   muteToggle.setBounds(bx, 5, 20, 21);
+        bx -= (1 + 20);   lockToggle.setBounds(bx, 5, 20, 21);
+        bx -= (gOut + 42); exportBtn.setBounds(bx, 5, 42, 21);
+        bx -= (gIn + 30); resetBtn.setBounds(bx, 5, 30, 21);
+        bx -= (gOut + 20); nextBtn.setBounds(bx, 5, 20, 21);
+        bx -= (gIn + 20); prevBtn.setBounds(bx, 5, 20, 21);
+        bx -= (gIn + 22); rndBtn.setBounds(bx, 5, 22, 21);
+        bx -= (gIn + (tight ? 36 : 40)); dirBtn.setBounds(bx, 5, tight ? 36 : 40, 21);
+        bx -= (gIn + (tight ? 46 : 54)); browseBtn.setBounds(bx, 5, tight ? 46 : 54, 21);
 
         waveform.setBounds(10, 35, getWidth() - 20, getHeight() - 118);
 
@@ -381,7 +401,9 @@ private:
     ArrowNavButton nextBtn { true,  [] { return AnatomyColors::accentTonal; } };
     juce::TextButton resetBtn;
     DragExportButton exportBtn{ "EXP", [] { return AnatomyColors::accentTonal; } };
-    GlowToggle soloToggle{ "SOLO", [] { return AnatomyColors::accentTonal; } };
+    CompactPillToggle lockToggle{ "L", [] { return AnatomyColors::peach; }, "Lock Tonal lane against MUTATE randomization" };
+    CompactPillToggle muteToggle{ "M", [] { return AnatomyColors::rose; },  "Mute Tonal lane (overridden when Solo is active)" };
+    CompactPillToggle soloToggle{ "S", [] { return AnatomyColors::accentTonal; }, "Solo Tonal lane" };
     GlowToggle snapToggle{ "SNAP", [] { return AnatomyColors::mint; }, GlowToggle::IconKind::ZeroCross };
 
     ValueKnob knobTonalDelay;
@@ -400,6 +422,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachPitch;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachGain;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachPitchMode;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachMute;
 
     std::unique_ptr<juce::FileChooser> fileChooser;
 

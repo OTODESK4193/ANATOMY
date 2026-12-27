@@ -32,6 +32,7 @@ public:
     void updateAllCardStates();
     void synchronizeDetailsFromParameters();
     void resetAllSlotsToDefault();
+    void syncFromProcessorLayout();
     void updateThemeColors();
 
     std::function<void(TargetRoute)> onRouteTabChanged;

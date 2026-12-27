@@ -11,6 +11,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "PluginProcessor.h"
+#include "DSP/PresetManager.h"
 #include "UI/ColorPalette.h"
 #include "UI/ArcDial.h"
 #include "UI/ValueKnob.h"
@@ -53,6 +54,12 @@ private:
     void loadAudioFile(const juce::File& file);
     void navigateFullMixSample(bool isNext);
     void openExpandedWaveform(int laneIndex);
+    void openPresetMenu();
+    void openSavePresetDialog();
+    void loadPresetFileWithRefresh(const juce::File& file);
+    void navigatePreset(bool isNext);
+    void updatePresetBarState();
+    void showABContextMenu(int clickedSlot);
     juce::String getLaneDisplaySampleName(int laneIndex) const;
     void drawStereoLedMeter(juce::Graphics& g, juce::Rectangle<float> bounds) const;
 
@@ -60,7 +67,16 @@ private:
     juce::AudioFormatManager formatManager;
     ArcDialLookAndFeel arcLookAndFeel;
 
-    // --- 1段目: ヘッダー ---
+    // --- 1段目: ヘッダー (Preset & A/B バー + 右アクション) ---
+    ArrowNavButton prevPresetBtn { false, [] { return AnatomyColors::text; } };
+    juce::TextButton presetBtn   { "INIT PRESET" };
+    ArrowNavButton nextPresetBtn { true,  [] { return AnatomyColors::text; } };
+    juce::TextButton savePresetBtn { "SAVE" };
+    juce::TextButton abBtnA      { "A" };
+    juce::TextButton abBtnB      { "B" };
+    std::unique_ptr<juce::MouseListener> abMouseListenerA;
+    std::unique_ptr<juce::MouseListener> abMouseListenerB;
+
     juce::TextButton initButton  { "INIT" };
     juce::TextButton loadButton  { "LOAD" };
     ArrowNavButton prevLoadBtn   { false, [] { return AnatomyColors::text; } };
@@ -75,6 +91,7 @@ private:
     int lastThemeIndex = 0;
     bool wasProcessing = false;
     uint64_t lastSeenSeparationGen = 0;
+    uint64_t lastFxLayoutRevision = 0;
 
     // リアルタイム L/R LED メーター平滑状態 (UI スレッド専用)
     float meterDispL = 0.0f;
@@ -88,6 +105,7 @@ private:
     // ヘッダー内メータ領域キャッシュ
     juce::Rectangle<int> headerOledRect;
     juce::Rectangle<int> headerMeterRect;
+    juce::Rectangle<int> headerPresetFrameRect;
 
     // --- 1.5段目: Separation Engine Bar ---
     SeparationBar separationBar;

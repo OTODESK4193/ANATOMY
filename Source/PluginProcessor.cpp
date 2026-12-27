@@ -98,6 +98,10 @@ AnatomyAudioProcessor::AnatomyAudioProcessor()
     }
 
     synchronizePoolParameters();
+
+    // 既定で FullMix 最終段 (S06) に安全保護 Limiter (Limit / Mix 100% / Ceiling -1.0 dB) を配置
+    applyDefaultLimiterOnly();
+
     pitchBakeWorker.startThread(juce::Thread::Priority::normal);
     offlineMixRenderer.startThread();
     startTimerHz(30);
@@ -228,6 +232,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout AnatomyAudioProcessor::creat
     params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ "transMixGain", 1 }, "Transient Mix Gain (dB)", -60.0f, 6.0f, 0.0f));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ "tonalMixGain", 1 }, "Tonal Mix Gain (dB)", -60.0f, 6.0f, 0.0f));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ "layerGain", 1 }, "Layer Mix Gain (dB)", -60.0f, 6.0f, 0.0f));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{ "transMute", 1 }, "Transient Mute", false));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{ "tonalMute", 1 }, "Tonal Mute", false));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{ "layerMute", 1 }, "Layer Mute", false));
 
     // Tonal の再生開始位置を前後にずらす（負=前、正=後ろ）
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
@@ -300,9 +307,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout AnatomyAudioProcessor::creat
             params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ pre + "Ott2" + b + "Gain", 1 }, pre + " OTT2 " + b + " Band Gain", -24.0f, 24.0f, 0.0f));
         }
 
+        const bool isFull = (pre == "full");
         params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ pre + "LimGain", 1 }, pre + " Limiter In Gain (dB)", 0.0f, 24.0f, 0.0f));
-        params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ pre + "LimCeil", 1 }, pre + " Limiter Ceiling (dB)", -24.0f, 0.0f, -0.1f));
-        params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ pre + "LimMix", 1 }, pre + " Limiter Mix", 0.0f, 1.0f, 0.0f));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ pre + "LimCeil", 1 }, pre + " Limiter Ceiling (dB)", -24.0f, 0.0f, isFull ? -1.0f : -0.1f));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ pre + "LimMix", 1 }, pre + " Limiter Mix", 0.0f, 1.0f, isFull ? 1.0f : 0.0f));
         params.push_back(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{ pre + "LimMode", 1 }, pre + " Limiter Mode", juce::StringArray{ "Limit", "Clip" }, 0));
 
         params.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ pre + "TsAttack",  1 }, pre + " Transient Attack",  -1.0f, 1.0f, 0.0f));
@@ -675,6 +683,9 @@ void AnatomyAudioProcessor::initParamCache()
     cachedTransPitchMode = apvts.getRawParameterValue("transPitchMode");
     cachedTonalPitchMode = apvts.getRawParameterValue("tonalPitchMode");
     cachedLayerPitchMode = apvts.getRawParameterValue("layerPitchMode");
+    cachedTransMute      = apvts.getRawParameterValue("transMute");
+    cachedTonalMute      = apvts.getRawParameterValue("tonalMute");
+    cachedLayerMute      = apvts.getRawParameterValue("layerMute");
     cachedSamplerMode     = apvts.getRawParameterValue("samplerMode");
     cachedSamplerPolyMode = apvts.getRawParameterValue("samplerPolyMode");
     cachedSamplerRootNote = apvts.getRawParameterValue("samplerRootNote");
@@ -1075,9 +1086,13 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
             }
         }
 
-        const float tgMix = (currentSoloMode == 2 || currentSoloMode == 3) ? 0.0f : std::pow(10.0f, apvts.getRawParameterValue("transMixGain")->load() / 20.0f);
-        const float ngMix = (currentSoloMode == 1 || currentSoloMode == 3) ? 0.0f : std::pow(10.0f, apvts.getRawParameterValue("tonalMixGain")->load() / 20.0f);
-        const float lgMix = (currentSoloMode == 1 || currentSoloMode == 2) ? 0.0f : std::pow(10.0f, apvts.getRawParameterValue("layerGain")->load() / 20.0f);
+        const int soloNow = currentSoloMode.load(std::memory_order_relaxed);
+        const bool playTrans = (soloNow == 0) ? !isLaneMuted(1) : (soloNow == 1);
+        const bool playTonal = (soloNow == 0) ? !isLaneMuted(2) : (soloNow == 2);
+        const bool playLayer = (soloNow == 0) ? !isLaneMuted(3) : (soloNow == 3);
+        const float tgMix = playTrans ? std::pow(10.0f, apvts.getRawParameterValue("transMixGain")->load() / 20.0f) : 0.0f;
+        const float ngMix = playTonal ? std::pow(10.0f, apvts.getRawParameterValue("tonalMixGain")->load() / 20.0f) : 0.0f;
+        const float lgMix = playLayer ? std::pow(10.0f, apvts.getRawParameterValue("layerGain")->load() / 20.0f) : 0.0f;
 
         samplerStretchMixBuf.clear(0, numSamples);
         float* smL = samplerStretchMixBuf.getWritePointer(0);
@@ -1520,11 +1535,15 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     tonalChain.process(tonalBlockBuffer);
     layerChain.process(layerBlockBuffer);
 
-    // ⑥ SmoothedValue によるジッパーノイズ防止
+    // ⑥ SmoothedValue によるジッパーノイズ防止 (SOLO 優先・通常時 MUTE 反映)
     {
-        const float transTargetGain = (currentSoloMode == 2 || currentSoloMode == 3) ? 0.0f : std::pow(10.0f, apvts.getRawParameterValue("transMixGain")->load() / 20.0f);
-        const float tonalTargetGain = (currentSoloMode == 1 || currentSoloMode == 3) ? 0.0f : std::pow(10.0f, apvts.getRawParameterValue("tonalMixGain")->load() / 20.0f);
-        const float layerTargetGain = (currentSoloMode == 1 || currentSoloMode == 2) ? 0.0f : std::pow(10.0f, apvts.getRawParameterValue("layerGain")->load() / 20.0f);
+        const int soloNow = currentSoloMode.load(std::memory_order_relaxed);
+        const bool playTrans = (soloNow == 0) ? !isLaneMuted(1) : (soloNow == 1);
+        const bool playTonal = (soloNow == 0) ? !isLaneMuted(2) : (soloNow == 2);
+        const bool playLayer = (soloNow == 0) ? !isLaneMuted(3) : (soloNow == 3);
+        const float transTargetGain = playTrans ? std::pow(10.0f, apvts.getRawParameterValue("transMixGain")->load() / 20.0f) : 0.0f;
+        const float tonalTargetGain = playTonal ? std::pow(10.0f, apvts.getRawParameterValue("tonalMixGain")->load() / 20.0f) : 0.0f;
+        const float layerTargetGain = playLayer ? std::pow(10.0f, apvts.getRawParameterValue("layerGain")->load() / 20.0f) : 0.0f;
 
         smoothedTransGain.setTargetValue(transTargetGain);
         smoothedTonalGain.setTargetValue(tonalTargetGain);
@@ -2420,6 +2439,7 @@ void AnatomyAudioProcessor::setOffsetsFromUI(int laneIndex, float startMs, float
         {
             const juce::ScopedLock sl(lock);
             lastSeparatedMode = params.mode;
+            lastSeparatedModeAtomic.store(static_cast<int>(params.mode), std::memory_order_release);
             transBufferThread.makeCopyOf(localTrans);
             tonalBufferThread.makeCopyOf(localTonal);
             transBufferUI.makeCopyOf(localTrans);
@@ -3385,14 +3405,18 @@ void OfflineMixRenderer::executeRender()
     if (layerSamples > 0)
         processor.applyEffectsOffline(outLayerRendered, TargetRoute::Layer, sr);
 
+    const bool playTransOff = (soloMode == 0) ? !processor.isLaneMuted(1) : (soloMode == 1);
+    const bool playTonalOff = (soloMode == 0) ? !processor.isLaneMuted(2) : (soloMode == 2);
+    const bool playLayerOff = (soloMode == 0) ? !processor.isLaneMuted(3) : (soloMode == 3);
+
     for (int s = 0; s < maxSamples; ++s)
     {
-        float tL = (soloMode == 2 || soloMode == 3) ? 0.0f : outTransRendered.getSample(0, s);
-        float tR = (soloMode == 2 || soloMode == 3) ? 0.0f : outTransRendered.getSample(1, s);
-        float oL = (soloMode == 1 || soloMode == 3) ? 0.0f : outTonalRendered.getSample(0, s);
-        float oR = (soloMode == 1 || soloMode == 3) ? 0.0f : outTonalRendered.getSample(1, s);
-        float lL = (soloMode == 1 || soloMode == 2) ? 0.0f : outLayerRendered.getSample(0, s);
-        float lR = (soloMode == 1 || soloMode == 2) ? 0.0f : outLayerRendered.getSample(1, s);
+        float tL = !playTransOff ? 0.0f : outTransRendered.getSample(0, s);
+        float tR = !playTransOff ? 0.0f : outTransRendered.getSample(1, s);
+        float oL = !playTonalOff ? 0.0f : outTonalRendered.getSample(0, s);
+        float oR = !playTonalOff ? 0.0f : outTonalRendered.getSample(1, s);
+        float lL = !playLayerOff ? 0.0f : outLayerRendered.getSample(0, s);
+        float lR = !playLayerOff ? 0.0f : outLayerRendered.getSample(1, s);
 
         float mixL = tL + oL + lL;
         float mixR = tR + oR + lR;
@@ -3527,9 +3551,9 @@ void AnatomyAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
     out.writeInt(static_cast<int>(apvtsBlock.getSize()));
     out.write(apvtsBlock.getData(), apvtsBlock.getSize());
 
-    // 2. マジックナンバーでオーディオデータセクション開始を明示 (ANA2 = Version 5: FullMix Fade 対応)
+    // 2. マジックナンバーでオーディオデータセクション開始を明示 (ANA2 = Version 6: SlotLayout + Lock状態)
     out.writeInt(0x414E4132); // "ANA2"
-    out.writeInt(5);          // Version: 5
+    out.writeInt(6);          // Version: 6
 
     // 3. fileSampleRate
     out.writeDouble(fileSampleRate);
@@ -3612,6 +3636,13 @@ void AnatomyAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
     out.writeFloat(fullMixFadeOutMs.load(std::memory_order_acquire));
     out.writeFloat(fullMixFadeInTension.load(std::memory_order_acquire));
     out.writeFloat(fullMixFadeOutTension.load(std::memory_order_acquire));
+
+    // 12. スロット配置 (S01..S06) & レーン Lock 状態 (Version 6+)
+    for (int r = 0; r < 4; ++r)
+        for (int s = 0; s < 6; ++s)
+            out.writeInt(laneSlotLayout[static_cast<size_t>(r)][static_cast<size_t>(s)]);
+    for (int i = 0; i < 3; ++i)
+        out.writeBool(laneLocked[i].load(std::memory_order_acquire));
 }
 
 void AnatomyAudioProcessor::setStateInformation(const void* data, int sizeInBytes)
@@ -3809,6 +3840,30 @@ void AnatomyAudioProcessor::setStateInformation(const void* data, int sizeInByte
         {
             setFadeFromUI(0, 0.0f, 0.0f, 0.0f, 0.0f, false);
         }
+
+        // 12. スロット配置 & Lock 状態復元 (Version 6+; 旧バージョンは order を S01.. へ展開)
+        if (version >= 6 && !in.isExhausted())
+        {
+            for (int r = 0; r < 4; ++r)
+                for (int s = 0; s < 6 && !in.isExhausted(); ++s)
+                    laneSlotLayout[static_cast<size_t>(r)][static_cast<size_t>(s)] = in.readInt();
+            for (int i = 0; i < 3 && !in.isExhausted(); ++i)
+                laneLocked[i].store(in.readBool(), std::memory_order_release);
+        }
+        else
+        {
+            const std::vector<int>* orders[4] = { &transEffectOrder, &tonalEffectOrder, &fullMixEffectOrder, &layerEffectOrder };
+            for (int r = 0; r < 4; ++r)
+            {
+                laneSlotLayout[static_cast<size_t>(r)].fill(-1);
+                for (size_t i = 0; i < orders[r]->size() && i < 6; ++i)
+                    laneSlotLayout[static_cast<size_t>(r)][i] = (*orders[r])[i];
+            }
+            for (int i = 0; i < 3; ++i) laneLocked[i].store(false, std::memory_order_release);
+        }
+
+        stateLoadedFromHost.store(true, std::memory_order_release);
+        fxLayoutRevision.fetch_add(1, std::memory_order_release);
     }
 
     // 10. バッファを設定し、分離・合成を再実行
@@ -4012,6 +4067,330 @@ juce::File AnatomyAudioProcessor::getPreviousRandomAudioFile(int laneIndex)
     if (laneIndex < 1 || laneIndex > 3)
         return {};
     return sampleFolderManager.popPreviousHistoryFile(laneIndex);
+}
+
+void AnatomyAudioProcessor::applyDefaultLimiterOnly()
+{
+    for (int r = 0; r < 4; ++r)
+        laneSlotLayout[static_cast<size_t>(r)].fill(-1);
+    laneSlotLayout[2][5] = 5; // FullMix S06 = Limiter
+
+    for (int i = 0; i < kNumEffects; ++i)
+    {
+        if (transientPool[i]) transientPool[i]->setActive(false);
+        if (tonalPool[i])     tonalPool[i]->setActive(false);
+        if (layerPool[i])     layerPool[i]->setActive(false);
+        if (fullMixPool[i])   fullMixPool[i]->setActive(i == 5);
+    }
+
+    updateRouteOrder(TargetRoute::Transient, {});
+    updateRouteOrder(TargetRoute::Tonal,     {});
+    updateRouteOrder(TargetRoute::Layer,     {});
+    updateRouteOrder(TargetRoute::FullMix,   { 5 });
+    fxLayoutRevision.fetch_add(1, std::memory_order_release);
+}
+
+void AnatomyAudioProcessor::captureABSnapshot(ABSnapshot& dst)
+{
+    dst.valid = true;
+    dst.apvtsState = apvts.copyState();
+    dst.effectOrders[0] = transEffectOrder;
+    dst.effectOrders[1] = tonalEffectOrder;
+    dst.effectOrders[2] = fullMixEffectOrder;
+    dst.effectOrders[3] = layerEffectOrder;
+    const std::unique_ptr<AudioEffect>* pools[4] = { transientPool, tonalPool, fullMixPool, layerPool };
+    for (int r = 0; r < 4; ++r)
+        for (int i = 0; i < kNumEffects; ++i)
+            dst.effectActive[r][i] = (pools[r][i] != nullptr) ? pools[r][i]->isActive() : false;
+    dst.slotLayout = laneSlotLayout;
+
+    dst.startMs[0] = fullMixStartOffsetMs.load(std::memory_order_acquire);
+    dst.endMs[0]   = fullMixEndOffsetMs.load(std::memory_order_acquire);
+    dst.startMs[1] = transStartOffsetMs.load(std::memory_order_acquire);
+    dst.endMs[1]   = transEndOffsetMs.load(std::memory_order_acquire);
+    dst.startMs[2] = tonalStartOffsetMs.load(std::memory_order_acquire);
+    dst.endMs[2]   = tonalEndOffsetMs.load(std::memory_order_acquire);
+    dst.startMs[3] = layerStartOffsetMs.load(std::memory_order_acquire);
+    dst.endMs[3]   = layerEndOffsetMs.load(std::memory_order_acquire);
+
+    for (int l = 0; l < 4; ++l)
+        getFadeForUI(l, dst.fadeInMs[l], dst.fadeOutMs[l], dst.fadeInTen[l], dst.fadeOutTen[l]);
+    dst.soloMode = currentSoloMode.load(std::memory_order_acquire);
+}
+
+void AnatomyAudioProcessor::applyABSnapshot(const ABSnapshot& src)
+{
+    if (!src.valid) return;
+    if (src.apvtsState.isValid())
+        apvts.replaceState(src.apvtsState.createCopy());
+
+    const std::unique_ptr<AudioEffect>* pools[4] = { transientPool, tonalPool, fullMixPool, layerPool };
+    for (int r = 0; r < 4; ++r)
+        for (int i = 0; i < kNumEffects; ++i)
+            if (pools[r][i] != nullptr)
+                pools[r][i]->setActive(src.effectActive[r][i]);
+
+    laneSlotLayout = src.slotLayout;
+    updateRouteOrder(TargetRoute::Transient, src.effectOrders[0]);
+    updateRouteOrder(TargetRoute::Tonal,     src.effectOrders[1]);
+    updateRouteOrder(TargetRoute::FullMix,   src.effectOrders[2]);
+    updateRouteOrder(TargetRoute::Layer,     src.effectOrders[3]);
+
+    for (int l = 0; l < 4; ++l)
+    {
+        setOffsetsFromUI(l, src.startMs[l], src.endMs[l], false);
+        setFadeFromUI(l, src.fadeInMs[l], src.fadeOutMs[l], src.fadeInTen[l], src.fadeOutTen[l], false);
+    }
+    currentSoloMode.store(src.soloMode, std::memory_order_release);
+
+    fxLayoutRevision.fetch_add(1, std::memory_order_release);
+    synchronizePoolParameters();
+    updateActiveSampleData();
+    offlineMixRenderer.triggerRender();
+}
+
+void AnatomyAudioProcessor::initABSnapshotsIfNeeded()
+{
+    if (!abSnapshots[0].valid) captureABSnapshot(abSnapshots[0]);
+    if (!abSnapshots[1].valid) captureABSnapshot(abSnapshots[1]);
+}
+
+void AnatomyAudioProcessor::switchABSlot(int targetSlot)
+{
+    const int target = juce::jlimit(0, 1, targetSlot);
+    initABSnapshotsIfNeeded();
+    if (target == activeABSlot) return;
+
+    captureABSnapshot(abSnapshots[activeABSlot]);
+    activeABSlot = target;
+    applyABSnapshot(abSnapshots[activeABSlot]);
+}
+
+void AnatomyAudioProcessor::copyABSlot(int srcSlot, int dstSlot)
+{
+    const int s = juce::jlimit(0, 1, srcSlot);
+    const int d = juce::jlimit(0, 1, dstSlot);
+    initABSnapshotsIfNeeded();
+    captureABSnapshot(abSnapshots[activeABSlot]);
+    abSnapshots[d] = abSnapshots[s];
+}
+
+bool AnatomyAudioProcessor::savePresetToFile(const juce::File& file, bool embedAudio)
+{
+    juce::MemoryBlock stateBlock;
+    if (embedAudio)
+    {
+        getStateInformation(stateBlock);
+    }
+    else
+    {
+        juce::MemoryOutputStream out(stateBlock, false);
+        juce::MemoryBlock apvtsBlock;
+        if (auto xml = apvts.copyState().createXml())
+            copyXmlToBinary(*xml, apvtsBlock);
+        out.writeInt(static_cast<int>(apvtsBlock.getSize()));
+        out.write(apvtsBlock.getData(), apvtsBlock.getSize());
+
+        out.writeFloat(transStartOffsetMs.load(std::memory_order_acquire));
+        out.writeFloat(transEndOffsetMs.load(std::memory_order_acquire));
+        out.writeFloat(tonalStartOffsetMs.load(std::memory_order_acquire));
+        out.writeFloat(tonalEndOffsetMs.load(std::memory_order_acquire));
+        out.writeFloat(layerStartOffsetMs.load(std::memory_order_acquire));
+        out.writeFloat(layerEndOffsetMs.load(std::memory_order_acquire));
+        out.writeFloat(fullMixStartOffsetMs.load(std::memory_order_acquire));
+        out.writeFloat(fullMixEndOffsetMs.load(std::memory_order_acquire));
+
+        for (int l = 0; l < 4; ++l)
+        {
+            float fi = 0.0f, fo = 0.0f, fit = 0.0f, fot = 0.0f;
+            getFadeForUI(l, fi, fo, fit, fot);
+            out.writeFloat(fi); out.writeFloat(fo); out.writeFloat(fit); out.writeFloat(fot);
+        }
+
+        out.writeInt(currentSoloMode.load(std::memory_order_acquire));
+
+        auto writeOrderAndActive = [&](const std::vector<int>& order, const std::unique_ptr<AudioEffect> pool[kNumEffects])
+        {
+            out.writeInt(static_cast<int>(order.size()));
+            for (int idx : order) out.writeInt(idx);
+            for (int i = 0; i < kNumEffects; ++i)
+                out.writeBool(pool[i] != nullptr ? pool[i]->isActive() : false);
+        };
+        writeOrderAndActive(transEffectOrder, transientPool);
+        writeOrderAndActive(tonalEffectOrder, tonalPool);
+        writeOrderAndActive(layerEffectOrder, layerPool);
+        writeOrderAndActive(fullMixEffectOrder, fullMixPool);
+
+        for (int r = 0; r < 4; ++r)
+            for (int s = 0; s < 6; ++s)
+                out.writeInt(laneSlotLayout[static_cast<size_t>(r)][static_cast<size_t>(s)]);
+
+        for (int i = 0; i < 4; ++i)
+            out.writeString(lastLoadedFiles[i].getFullPathName());
+        for (int i = 0; i < 3; ++i)
+            out.writeBool(laneLocked[i].load(std::memory_order_acquire));
+    }
+
+    auto parent = file.getParentDirectory();
+    if (!parent.exists()) parent.createDirectory();
+
+    juce::TemporaryFile tmp(file);
+    {
+        juce::FileOutputStream fos(tmp.getFile());
+        if (!fos.openedOk()) return false;
+        fos.writeInt(0x414E5031); // "ANP1"
+        fos.writeInt(1);          // Preset wrapper version 1
+        fos.writeBool(embedAudio);
+        fos.writeInt(static_cast<int>(stateBlock.getSize()));
+        fos.write(stateBlock.getData(), stateBlock.getSize());
+        fos.flush();
+    }
+    if (!tmp.overwriteTargetFileWithTemporary())
+        return false;
+
+    currentPresetFile = file;
+    return true;
+}
+
+bool AnatomyAudioProcessor::loadPresetFromFile(const juce::File& file, juce::AudioFormatManager& fm)
+{
+    if (!file.existsAsFile()) return false;
+    juce::MemoryBlock raw;
+    if (!file.loadFileAsData(raw) || raw.getSize() < 13) return false;
+
+    juce::MemoryInputStream in(raw.getData(), raw.getSize(), false);
+    if (in.readInt() != 0x414E5031) return false;
+    const int ver = in.readInt();
+    if (ver < 1) return false;
+    const bool embedAudio = in.readBool();
+    const int payloadSize = in.readInt();
+    if (payloadSize <= 0 || payloadSize > static_cast<int>(raw.getSize())) return false;
+
+    juce::MemoryBlock payload(static_cast<size_t>(payloadSize));
+    in.read(payload.getData(), static_cast<size_t>(payloadSize));
+
+    if (embedAudio)
+    {
+        setStateInformation(payload.getData(), static_cast<int>(payload.getSize()));
+        currentPresetFile = file;
+        return true;
+    }
+
+    // 軽量モード: パラメータ＋FX＋オフセット＋フェードを復元し、参照ファイルが存在すれば安全ロード
+    juce::MemoryInputStream pin(payload.getData(), payload.getSize(), false);
+    const int apvtsSize = pin.readInt();
+    if (apvtsSize > 0 && apvtsSize < payloadSize)
+    {
+        juce::MemoryBlock ab(static_cast<size_t>(apvtsSize));
+        pin.read(ab.getData(), static_cast<size_t>(apvtsSize));
+        if (auto xml = getXmlFromBinary(ab.getData(), static_cast<int>(ab.getSize())))
+            apvts.replaceState(juce::ValueTree::fromXml(*xml));
+    }
+
+    if (!pin.isExhausted())
+    {
+        const float ts = pin.readFloat(), te = pin.readFloat();
+        const float os = pin.readFloat(), oe = pin.readFloat();
+        const float ls = pin.readFloat(), le = pin.readFloat();
+        const float fs = pin.readFloat(), fe = pin.readFloat();
+        setOffsetsFromUI(1, ts, te, false);
+        setOffsetsFromUI(2, os, oe, false);
+        setOffsetsFromUI(3, ls, le, false);
+        setOffsetsFromUI(0, fs, fe, false);
+    }
+    for (int l = 0; l < 4 && !pin.isExhausted(); ++l)
+    {
+        const float fi = pin.readFloat(), fo = pin.readFloat(), fit = pin.readFloat(), fot = pin.readFloat();
+        setFadeFromUI(l, fi, fo, fit, fot, false);
+    }
+    if (!pin.isExhausted())
+        currentSoloMode.store(pin.readInt(), std::memory_order_release);
+
+    auto readOrderAndActive = [&](std::vector<int>& order, const std::unique_ptr<AudioEffect> pool[kNumEffects])
+    {
+        order.clear();
+        if (pin.isExhausted()) return;
+        const int count = pin.readInt();
+        if (count < 0 || count > kNumEffects) return;
+        for (int i = 0; i < count && !pin.isExhausted(); ++i)
+        {
+            const int idx = pin.readInt();
+            if (idx >= 0 && idx < kNumEffects) order.push_back(idx);
+        }
+        for (int i = 0; i < kNumEffects && !pin.isExhausted(); ++i)
+        {
+            const bool active = pin.readBool();
+            if (pool[i] != nullptr) pool[i]->setActive(active);
+        }
+    };
+    readOrderAndActive(transEffectOrder, transientPool);
+    readOrderAndActive(tonalEffectOrder, tonalPool);
+    readOrderAndActive(layerEffectOrder, layerPool);
+    readOrderAndActive(fullMixEffectOrder, fullMixPool);
+
+    for (int r = 0; r < 4; ++r)
+        for (int s = 0; s < 6 && !pin.isExhausted(); ++s)
+            laneSlotLayout[static_cast<size_t>(r)][static_cast<size_t>(s)] = pin.readInt();
+
+    juce::String paths[4];
+    for (int i = 0; i < 4 && !pin.isExhausted(); ++i)
+        paths[i] = pin.readString();
+    for (int i = 0; i < 3 && !pin.isExhausted(); ++i)
+        laneLocked[i].store(pin.readBool(), std::memory_order_release);
+
+    // 参照オーディオファイルが存在すれば読み込む (FullMix は非同期分離、他はカスタム読込)
+    if (paths[0].isNotEmpty())
+    {
+        juce::File f0(paths[0]);
+        if (f0.existsAsFile())
+        {
+            if (auto reader = AudioFileLoader::openReader(f0, fm))
+            {
+                const double sr = (reader->sampleRate > 0.0) ? reader->sampleRate : 44100.0;
+                juce::AudioBuffer<float> buf;
+                if (AudioFileLoader::readBufferSafe(*reader, buf, static_cast<int>(sr * 300.0), 2))
+                {
+                    startSeparation(buf, sr);
+                    setLastLoadedFile(0, f0);
+                }
+            }
+        }
+    }
+    for (int l = 1; l <= 3; ++l)
+    {
+        if (paths[l].isNotEmpty())
+        {
+            juce::File fl(paths[l]);
+            if (fl.existsAsFile())
+            {
+                juce::AudioBuffer<float> wb;
+                double wsr = 44100.0;
+                loadCustomSampleFileFromUI(l, fl, fm, wb, wsr);
+            }
+            else
+            {
+                clearCustomSampleFromUI(l);
+                setCustomSampleName(l, {});
+            }
+        }
+        else
+        {
+            clearCustomSampleFromUI(l);
+            setCustomSampleName(l, {});
+        }
+    }
+
+    updateRouteOrder(TargetRoute::Transient, transEffectOrder);
+    updateRouteOrder(TargetRoute::Tonal,     tonalEffectOrder);
+    updateRouteOrder(TargetRoute::Layer,     layerEffectOrder);
+    updateRouteOrder(TargetRoute::FullMix,   fullMixEffectOrder);
+
+    fxLayoutRevision.fetch_add(1, std::memory_order_release);
+    synchronizePoolParameters();
+    updateActiveSampleData();
+    offlineMixRenderer.triggerRender();
+    currentPresetFile = file;
+    return true;
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new AnatomyAudioProcessor(); }

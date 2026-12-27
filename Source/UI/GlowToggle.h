@@ -171,3 +171,58 @@ public:
 private:
     std::function<juce::Colour()> getAccent;
 };
+
+/**
+ * CompactPillToggle (V1.3.14+)
+ * レーンヘッダー用シングルレター L / M / S ハードウェアキースイッチ (20x21px 推奨)。
+ * ON 時はアクセント色でソリッド点灯＋contrastTextFor() で全12テーマ高コントラストを確保。
+ */
+class CompactPillToggle final : public juce::ToggleButton
+{
+public:
+    CompactPillToggle(const juce::String& letter,
+                      std::function<juce::Colour()> colourGetter,
+                      const juce::String& tip = {})
+        : juce::ToggleButton(letter), accentGetter(std::move(colourGetter))
+    {
+        if (tip.isNotEmpty())
+            setTooltip(tip);
+    }
+
+    void paintButton(juce::Graphics& g, bool highlighted, bool down) override
+    {
+        const auto r = getLocalBounds().toFloat().reduced(0.5f);
+        const bool on = getToggleState();
+        const juce::Colour col = accentGetter ? accentGetter() : AnatomyColors::accentTransient;
+        constexpr float rad = 3.0f;
+
+        if (on)
+        {
+            const juce::Colour fillCol = highlighted ? col.brighter(0.10f) : col;
+            g.setColour(fillCol);
+            g.fillRoundedRectangle(r, rad);
+            g.setColour(fillCol.brighter(0.22f));
+            g.drawRoundedRectangle(r, rad, 1.0f);
+            g.setColour(AnatomyColors::contrastTextFor(fillCol));
+        }
+        else
+        {
+            const bool light = AnatomyColors::isLight;
+            const juce::Colour bg = light
+                ? AnatomyColors::knobTrack.brighter(down ? 0.12f : (highlighted ? 0.36f : 0.24f))
+                : AnatomyColors::knobTrack.brighter(down ? 0.18f : (highlighted ? 0.12f : 0.03f));
+            g.setColour(bg);
+            g.fillRoundedRectangle(r, rad);
+            g.setColour(highlighted ? col.withAlpha(0.60f) : AnatomyColors::panelLine);
+            g.drawRoundedRectangle(r, rad, 0.9f);
+            g.setColour(highlighted ? AnatomyColors::emphasisColour(col, 0.15f)
+                                    : AnatomyColors::textDim.withAlpha(0.92f));
+        }
+
+        g.setFont(AnatomyColors::monoFont(9.2f, true));
+        g.drawText(getButtonText(), getLocalBounds(), juce::Justification::centred, false);
+    }
+
+private:
+    std::function<juce::Colour()> accentGetter;
+};
