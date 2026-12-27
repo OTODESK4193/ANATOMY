@@ -20,6 +20,7 @@ struct VoiceState
     float triggerVelocity = 0.0f;
     bool isActive = false;
     bool isReleasing = false;
+    bool hasEnteredLoop = false; // Phase 4: Sampler Crossfade Loop 初回パス通過フラグ
     float releaseGain = 1.0f;
     int currentMidiNote = -1;
 
@@ -60,6 +61,7 @@ struct VoiceState
         triggerVelocity = 0.0f;
         isActive = false;
         isReleasing = false;
+        hasEnteredLoop = false;
         releaseGain = 1.0f;
         currentMidiNote = -1;
         resetProcessing();

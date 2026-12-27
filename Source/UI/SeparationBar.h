@@ -13,6 +13,7 @@
 #include "../PluginProcessor.h"
 #include "../DSP/SamplerAdsr.h"
 #include "ValueKnob.h"
+#include "GlowToggle.h"
 #include "ColorPalette.h"
 #include <memory>
 #include <cmath>
@@ -180,24 +181,76 @@ public:
         knobSus.updateText();
         knobCurve.updateText();
 
-        btnAutoRoot.setButtonText("AUTO");
-        btnAutoRoot.setTooltip("Auto-detect root MIDI note via YIN pitch analysis / filename");
+        btnAutoRoot.setTooltip("Detect root MIDI note once (prefers custom Tonal, else FullMix; filename key / YIN)");
         btnAutoRoot.onClick = [this]
         {
-            const int detected = processor.detectSamplerRootNote();
-            if (detected >= 0)
+            juce::String srcTag;
+            const auto res = processor.analyzeSamplerRootNote(&srcTag);
+            if (res.rootNote >= 0)
             {
+                const int clamped = juce::jlimit(24, 96, res.rootNote);
                 if (auto* p = processor.apvts.getParameter("samplerRootNote"))
-                    p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(detected)));
-                btnAutoRoot.setTooltip("Detected Root: " + juce::MidiMessage::getMidiNoteName(detected, true, true, 4));
+                    p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(clamped)));
+                const juce::String noteName = juce::MidiMessage::getMidiNoteName(clamped, true, true, 4);
+                btnAutoRoot.triggerFeedback(noteName, OneShotActionButton::FeedbackKind::Success);
+                btnAutoRoot.setTooltip("Detected Root: " + noteName
+                                       + (srcTag.isNotEmpty() ? (" (" + srcTag) : " (")
+                                       + ", " + juce::String(juce::roundToInt(res.confidence * 100.0f)) + "%)");
                 knobRoot.updateText();
             }
             else
             {
-                btnAutoRoot.setTooltip("Could not detect clear pitch (load tonal sample)");
+                btnAutoRoot.triggerFeedback("N/A", OneShotActionButton::FeedbackKind::Fail);
+                btnAutoRoot.setTooltip("Could not detect clear pitch (try tonal sound or key tag)");
             }
         };
         addChildComponent(btnAutoRoot);
+
+        // Phase 4: Sampler PITCH ENV & CROSSFADE LOOP コントロール
+        samplerSubTabs.onTabChanged = [this](int) { syncFromProcessor(true); };
+        addChildComponent(samplerSubTabs);
+
+        setupSamplerKnob(knobPitchEnvAmt, lblPitchEnvAmt, "P.AMT", " st", AnatomyColors::peach,           "samplerPitchEnvAmt");
+        setupSamplerKnob(knobPitchEnvDec, lblPitchEnvDec, "P.DEC", " ms", AnatomyColors::accentTonal,     "samplerPitchEnvDec");
+        setupSamplerKnob(knobLoopStart,   lblLoopStart,   "L.STR", "",    AnatomyColors::sage,            "samplerLoopStart");
+        setupSamplerKnob(knobLoopEnd,     lblLoopEnd,     "L.END", "",    AnatomyColors::accentTransient, "samplerLoopEnd");
+        setupSamplerKnob(knobLoopXfade,   lblLoopXfade,   "XFADE", "",    AnatomyColors::accentFull,      "samplerLoopXfade");
+
+        attachPitchEnvAmt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "samplerPitchEnvAmt", knobPitchEnvAmt);
+        attachPitchEnvDec = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "samplerPitchEnvDec", knobPitchEnvDec);
+        attachLoopStart   = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "samplerLoopStart",   knobLoopStart);
+        attachLoopEnd     = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "samplerLoopEnd",     knobLoopEnd);
+        attachLoopXfade   = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "samplerLoopXfade",   knobLoopXfade);
+
+        knobPitchEnvAmt.textFromValueFunction = [](double v) -> juce::String {
+            return (v >= 0.0 ? "+" : "") + juce::String(v, 1) + "st";
+        };
+        knobLoopStart.textFromValueFunction = [](double v) -> juce::String {
+            return juce::String(v * 100.0, 1) + "%";
+        };
+        knobLoopEnd.textFromValueFunction = [](double v) -> juce::String {
+            return juce::String(v * 100.0, 1) + "%";
+        };
+        knobLoopXfade.textFromValueFunction = [](double v) -> juce::String {
+            return juce::String(juce::roundToInt(v * 100.0)) + "%";
+        };
+        knobPitchEnvAmt.updateText();
+        knobLoopStart.updateText();
+        knobLoopEnd.updateText();
+        knobLoopXfade.updateText();
+
+        lblLoop.setText("LOOP", juce::dontSendNotification);
+        lblLoop.setFont(AnatomyColors::monoFont(8.4f, true));
+        lblLoop.setJustificationType(juce::Justification::centred);
+        lblLoop.setColour(juce::Label::textColourId, AnatomyColors::sage);
+        addChildComponent(lblLoop);
+
+        addChildComponent(btnLoopToggle);
+        attachLoopOn = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processor.apvts, "samplerLoopOn", btnLoopToggle);
+        btnLoopToggle.onClick = [this] {
+            btnLoopToggle.setButtonText(btnLoopToggle.getToggleState() ? "ON" : "OFF");
+            syncFromProcessor(true);
+        };
 
         syncFromProcessor(true);
     }
@@ -206,6 +259,10 @@ public:
 
     void syncFromProcessor(bool force = false)
     {
+        const bool hasRootSrc = processor.hasSamplerRootSource();
+        if (btnAutoRoot.isEnabled() != hasRootSrc)
+            btnAutoRoot.setEnabled(hasRootSrc);
+
         const int modeIdx = static_cast<int>(processor.getSeparationMode());
         const int sampModeIdx = processor.getSamplerStretchMode();
         const int sampPolyIdx = processor.getSamplerPolyMode();
@@ -216,6 +273,13 @@ public:
         const float sus = processor.apvts.getRawParameterValue("samplerSus")->load(std::memory_order_relaxed);
         const float rel = processor.apvts.getRawParameterValue("samplerRel")->load(std::memory_order_relaxed);
         const float crv = processor.apvts.getRawParameterValue("samplerCurve")->load(std::memory_order_relaxed);
+        const float pAmt = processor.getSamplerPitchEnvAmt();
+        const float pDec = processor.getSamplerPitchEnvDec();
+        const bool  lpOn = processor.isSamplerLoopEnabled();
+        const float lStr = processor.getSamplerLoopStart();
+        const float lEnd = processor.getSamplerLoopEnd();
+        const float lXf  = processor.getSamplerLoopXfade();
+        const float rootV = processor.apvts.getRawParameterValue("samplerRootNote")->load(std::memory_order_relaxed);
 
         const bool modeChanged = (modeIdx != lastModeIndex)
                               || (sampModeIdx != lastSamplerModeIndex)
@@ -224,7 +288,10 @@ public:
         const bool adsrChanged = (modeIdx == static_cast<int>(SeparationMode::Sampler))
             && (std::abs(atk - lastAtk) > 0.1f || std::abs(dec - lastDec) > 0.1f
                 || std::abs(sus - lastSus) > 0.005f || std::abs(rel - lastRel) > 0.1f
-                || std::abs(crv - lastCrv) > 0.005f);
+                || std::abs(crv - lastCrv) > 0.005f
+                || std::abs(pAmt - lastPAmt) > 0.05f || std::abs(pDec - lastPDec) > 0.5f
+                || (lpOn != lastLoopOn) || std::abs(lStr - lastLStr) > 0.002f
+                || std::abs(lEnd - lastLEnd) > 0.002f || std::abs(lXf - lastLXf) > 0.002f);
         const bool profileChanged = (profile.valid != lastProfile.valid)
             || (std::abs(profile.oneShotScore - lastProfile.oneShotScore) > 0.01f)
             || (std::abs(profile.polyphonicScore - lastProfile.polyphonicScore) > 0.01f)
@@ -239,10 +306,21 @@ public:
         lastSepSrcIndex = static_cast<int>(processor.getLastSeparatedMode());
         lastProfile = profile;
         lastAtk = atk; lastDec = dec; lastSus = sus; lastRel = rel; lastCrv = crv;
+        lastPAmt = pAmt; lastPDec = pDec; lastLoopOn = lpOn;
+        lastLStr = lStr; lastLEnd = lEnd; lastLXf = lXf;
+
+        const bool envDirty = (std::abs(rootV - 60.0f) > 0.1f) || (std::abs(atk - 2.0f) > 0.5f)
+                           || (std::abs(dec - 250.0f) > 1.0f) || (std::abs(sus - 1.0f) > 0.01f)
+                           || (std::abs(rel - 180.0f) > 1.0f) || (std::abs(crv) > 0.01f);
+        const bool pnlDirty = (std::abs(pAmt) > 0.05f) || (std::abs(pDec - 40.0f) > 0.5f) || lpOn;
+        samplerSubTabs.setTabDirtyFlags(envDirty, pnlDirty);
+        btnLoopToggle.setButtonText(lpOn ? "ON" : "OFF");
 
         const bool isTime    = (modeIdx == static_cast<int>(SeparationMode::TimeDomain));
         const bool isHybrid  = (modeIdx == static_cast<int>(SeparationMode::Hybrid4D));
         const bool isSampler = (modeIdx == static_cast<int>(SeparationMode::Sampler));
+        const bool showEnv   = isSampler && (samplerSubTabs.getActiveTab() == 0);
+        const bool showPnl   = isSampler && (samplerSubTabs.getActiveTab() == 1);
 
         updateThemeColors();
 
@@ -270,12 +348,22 @@ public:
         btnSamplerStretch.setVisible(isSampler);
         btnSamplerMono.setVisible(isSampler);
         btnSamplerPoly.setVisible(isSampler);
-        btnAutoRoot.setVisible(isSampler);
-        for (auto* k : { &knobRoot, &knobAtk, &knobDec, &knobSus, &knobRel, &knobCurve }) k->setVisible(isSampler);
-        for (auto* l : { &lblRoot, &lblAtk, &lblDec, &lblSus, &lblRel, &lblCurve }) l->setVisible(isSampler);
+        samplerSubTabs.setVisible(isSampler);
 
+        btnAutoRoot.setVisible(showEnv);
+        for (auto* k : { &knobRoot, &knobAtk, &knobDec, &knobSus, &knobRel, &knobCurve }) k->setVisible(showEnv);
+        for (auto* l : { &lblRoot, &lblAtk, &lblDec, &lblSus, &lblRel, &lblCurve }) l->setVisible(showEnv);
+
+        btnLoopToggle.setVisible(showPnl);
+        lblLoop.setVisible(showPnl);
+        for (auto* k : { &knobPitchEnvAmt, &knobPitchEnvDec, &knobLoopStart, &knobLoopEnd, &knobLoopXfade }) k->setVisible(showPnl);
+        for (auto* l : { &lblPitchEnvAmt, &lblPitchEnvDec, &lblLoopStart, &lblLoopEnd, &lblLoopXfade }) l->setVisible(showPnl);
+
+        if (onLoopVisualChanged) onLoopVisualChanged();
         repaint();
     }
+
+    std::function<void()> onLoopVisualChanged;
 
     void updateThemeColors()
     {
@@ -325,9 +413,16 @@ public:
         applyKnobColor(knobSus,   lblSus,   nullptr, AnatomyColors::peach);
         applyKnobColor(knobRel,   lblRel,   nullptr, AnatomyColors::accentTonal);
         applyKnobColor(knobCurve, lblCurve, nullptr, AnatomyColors::rose);
+        applyKnobColor(knobPitchEnvAmt, lblPitchEnvAmt, nullptr, AnatomyColors::peach);
+        applyKnobColor(knobPitchEnvDec, lblPitchEnvDec, nullptr, AnatomyColors::accentTonal);
+        applyKnobColor(knobLoopStart,   lblLoopStart,   nullptr, AnatomyColors::sage);
+        applyKnobColor(knobLoopEnd,     lblLoopEnd,     nullptr, AnatomyColors::accentTransient);
+        applyKnobColor(knobLoopXfade,   lblLoopXfade,   nullptr, AnatomyColors::accentFull);
+        lblLoop.setColour(juce::Label::textColourId, AnatomyColors::emphasisColour(AnatomyColors::sage, 0.10f));
+        samplerSubTabs.repaint();
+        btnLoopToggle.repaint();
 
-        btnAutoRoot.setColour(juce::TextButton::buttonColourId, AnatomyColors::sage.withAlpha(light ? 0.18f : 0.24f));
-        btnAutoRoot.setColour(juce::TextButton::textColourOffId, AnatomyColors::emphasisColour(AnatomyColors::sage, 0.14f));
+        btnAutoRoot.repaint();
         repaint();
     }
 
@@ -448,10 +543,13 @@ public:
             }
         }
 
-        // Sampler モード時のリアルタイム ADSR エンベロープカーブプレビュー
+        // Sampler モード時のリアルタイムプレビュー (ENV CURVE または PITCH & LOOP)
         if (isSampler && adsrPreviewRect.getWidth() >= 100)
         {
-            drawAdsrPreview(g, adsrPreviewRect.toFloat(), modeAccent);
+            if (samplerSubTabs.getActiveTab() == 0)
+                drawAdsrPreview(g, adsrPreviewRect.toFloat(), modeAccent);
+            else
+                drawPitchLoopPreview(g, adsrPreviewRect.toFloat(), modeAccent);
         }
     }
 
@@ -494,30 +592,50 @@ public:
         placeModule(knobNoise, lblNoise, subNoise, areaX + hybridSlotW * 2, hybridSlotW, getHeight());
         placeModule(knobTight, lblTight, subTight, areaX + hybridSlotW * 3, hybridSlotW, getHeight());
 
-        // Sampler コンパクト 6 ノブ (ROOT, ATK, DEC, SUS, REL, CRV) + 右側 ADSR プレビュー
+        // Sampler [ENV|P&L] 縦サブタブ (縦仕切り線 x=274 から 8px 空けて配置) + コンパクト 6 スロット + 右側プレビュー
+        samplerSubTabs.setBounds(282, 9, 34, 52);
+        const int sampAreaX = 322;
+        const int sampAreaW = getWidth() - sampAreaX - 10;
         const int numSampKnobs = 6;
-        const int minPreviewW = (areaW >= 580) ? 148 : 0;
-        const int knobTotalW = std::min(areaW - minPreviewW - (minPreviewW > 0 ? 10 : 0), 500);
-        const int slotW = std::max(64, knobTotalW / numSampKnobs);
+        const int minPreviewW = (sampAreaW >= 540) ? 140 : 0;
+        const int knobTotalW = std::min(sampAreaW - minPreviewW - (minPreviewW > 0 ? 10 : 0), 490);
+        const int slotW = std::max(62, knobTotalW / numSampKnobs);
 
         ValueKnob* sKnobs[6] = { &knobRoot, &knobAtk, &knobDec, &knobSus, &knobRel, &knobCurve };
         juce::Label* sLbls[6] = { &lblRoot, &lblAtk, &lblDec, &lblSus, &lblRel, &lblCurve };
         for (int i = 0; i < numSampKnobs; ++i)
         {
-            const int sx = areaX + i * slotW;
+            const int sx = sampAreaX + i * slotW;
             if (i == 0)
             {
-                lblRoot.setBounds(sx, 3, slotW - 30, 11);
-                btnAutoRoot.setBounds(sx + slotW - 30, 2, 29, 13);
+                lblRoot.setBounds(sx, 3, slotW - 36, 11);
+                btnAutoRoot.setBounds(sx + slotW - 35, 2, 34, 13);
             }
             else
             {
                 sLbls[i]->setBounds(sx, 3, slotW, 11);
             }
-            sKnobs[i]->setBounds(sx + (slotW - 64) / 2, 13, 64, 54);
+            sKnobs[i]->setBounds(sx + (slotW - 62) / 2, 13, 62, 54);
         }
 
-        const int prevX = areaX + numSampKnobs * slotW + 8;
+        // P&L タブ 6 スロット: [ P.AMT | P.DEC | LOOP | L.STR | L.END | XFADE ]
+        auto placePnlKnob = [&](ValueKnob& k, juce::Label& l, int idx) {
+            const int sx = sampAreaX + idx * slotW;
+            l.setBounds(sx, 3, slotW, 11);
+            k.setBounds(sx + (slotW - 62) / 2, 13, 62, 54);
+        };
+        placePnlKnob(knobPitchEnvAmt, lblPitchEnvAmt, 0);
+        placePnlKnob(knobPitchEnvDec, lblPitchEnvDec, 1);
+        {
+            const int sx = sampAreaX + 2 * slotW;
+            lblLoop.setBounds(sx, 3, slotW, 11);
+            btnLoopToggle.setBounds(sx + (slotW - 44) / 2, 24, 44, 24);
+        }
+        placePnlKnob(knobLoopStart, lblLoopStart, 3);
+        placePnlKnob(knobLoopEnd,   lblLoopEnd,   4);
+        placePnlKnob(knobLoopXfade, lblLoopXfade, 5);
+
+        const int prevX = sampAreaX + numSampKnobs * slotW + 8;
         const int prevW = getWidth() - 12 - prevX;
         adsrPreviewRect = (prevW >= 100) ? juce::Rectangle<int>(prevX, 8, prevW, getHeight() - 16)
                                          : juce::Rectangle<int>();
@@ -618,6 +736,71 @@ private:
         }
     }
 
+    void drawPitchLoopPreview(juce::Graphics& g, juce::Rectangle<float> box, juce::Colour accent) const
+    {
+        AnatomyDraw::drawRecessedWell(g, box, 4.5f);
+        g.setColour(AnatomyColors::panelLine);
+        g.drawRoundedRectangle(box.reduced(0.5f), 4.5f, 0.8f);
+        AnatomyDraw::drawCornerReticles(g, box.reduced(3.0f), accent.withAlpha(0.35f), 4.0f);
+
+        g.setFont(AnatomyColors::monoFont(7.6f, true));
+        g.setColour(AnatomyColors::textDim);
+        g.drawText("PITCH & LOOP", static_cast<int>(box.getX()) + 6, static_cast<int>(box.getY()) + 1, 90, 11,
+                   juce::Justification::centredLeft, false);
+
+        g.setColour(lastLoopOn ? AnatomyColors::emphasisColour(accent, 0.14f) : AnatomyColors::textDim);
+        g.drawText(lastLoopOn ? "LOOP ON" : "1-SHOT",
+                   static_cast<int>(box.getRight()) - 60, static_cast<int>(box.getY()) + 1, 54, 11,
+                   juce::Justification::centredRight, false);
+
+        // 上半分: Pitch Envelope カーブ
+        const auto pRect = juce::Rectangle<float>(box.getX() + 8.0f, box.getY() + 14.0f, box.getWidth() - 16.0f, 16.0f);
+        const float midY = pRect.getCentreY();
+        g.setColour(AnatomyColors::grid);
+        g.drawHorizontalLine(static_cast<int>(midY), pRect.getX(), pRect.getRight());
+        {
+            juce::Path p;
+            const float normAmt = juce::jlimit(-1.0f, 1.0f, lastPAmt / 48.0f);
+            const float decFrac = juce::jlimit(0.08f, 1.0f, static_cast<float>(std::log1p(lastPDec * 0.04f) / std::log1p(40.0f)));
+            constexpr int kN = 20;
+            for (int i = 0; i <= kN; ++i)
+            {
+                const float t = static_cast<float>(i) / static_cast<float>(kN);
+                const float px = pRect.getX() + t * pRect.getWidth();
+                const float py = midY - normAmt * std::exp(-t * 3.5f / decFrac) * (pRect.getHeight() * 0.45f);
+                if (i == 0) p.startNewSubPath(px, py); else p.lineTo(px, py);
+            }
+            g.setColour(AnatomyColors::peach);
+            g.strokePath(p, juce::PathStrokeType(1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        // 下半分: Loop 区間バー + Crossfade ランプ
+        const auto lRect = juce::Rectangle<float>(box.getX() + 8.0f, box.getBottom() - 18.0f, box.getWidth() - 16.0f, 11.0f);
+        g.setColour(AnatomyColors::knobTrack.withAlpha(0.55f));
+        g.fillRoundedRectangle(lRect, 2.5f);
+        if (lastLoopOn)
+        {
+            const float ls = juce::jlimit(0.0f, 0.998f, lastLStr);
+            const float le = juce::jlimit(ls + 0.002f, 1.0f, lastLEnd);
+            const float lx0 = lRect.getX() + ls * lRect.getWidth();
+            const float lx1 = lRect.getX() + le * lRect.getWidth();
+            g.setColour(accent.withAlpha(AnatomyColors::isLight ? 0.35f : 0.42f));
+            g.fillRoundedRectangle(lx0, lRect.getY(), lx1 - lx0, lRect.getHeight(), 2.0f);
+
+            const float xfW = std::min((lx1 - lx0) * 0.5f, (lx1 - lx0) * juce::jlimit(0.0f, 0.45f, lastLXf));
+            if (xfW > 1.5f)
+            {
+                juce::Path xf;
+                xf.startNewSubPath(lx1 - xfW, lRect.getY());
+                xf.lineTo(lx1, lRect.getBottom());
+                g.setColour(AnatomyColors::accentFull);
+                g.strokePath(xf, juce::PathStrokeType(1.1f));
+            }
+            g.setColour(AnatomyColors::emphasisColour(accent, 0.16f));
+            g.drawRect(lx0, lRect.getY(), std::max(2.0f, lx1 - lx0), lRect.getHeight(), 1.0f);
+        }
+    }
+
     AnatomyAudioProcessor& processor;
 
     juce::TextButton btnModeTime;
@@ -628,7 +811,7 @@ private:
     juce::TextButton btnSamplerStretch;
     juce::TextButton btnSamplerMono;
     juce::TextButton btnSamplerPoly;
-    juce::TextButton btnAutoRoot;
+    OneShotActionButton btnAutoRoot{ "AUTO", [] { return AnatomyColors::sage; } };
 
     ValueKnob knobClickHold, knobSustainFade;
     juce::Label lblClickHold, subClickHold;
@@ -655,6 +838,13 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachRel;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachCurve;
 
+    LaneSubTabBar samplerSubTabs{ [] { return AnatomyColors::sage; }, true, "ENV", "P&L" };
+    ValueKnob knobPitchEnvAmt, knobPitchEnvDec, knobLoopStart, knobLoopEnd, knobLoopXfade;
+    juce::Label lblPitchEnvAmt, lblPitchEnvDec, lblLoop, lblLoopStart, lblLoopEnd, lblLoopXfade;
+    CompactModeButton btnLoopToggle{ "OFF", [] { return AnatomyColors::sage; }, "Enable equal-power crossfade loop in Sampler mode" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachPitchEnvAmt, attachPitchEnvDec, attachLoopStart, attachLoopEnd, attachLoopXfade;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachLoopOn;
+
     juce::Rectangle<int> adsrPreviewRect;
 
     int lastModeIndex = -1;
@@ -662,6 +852,8 @@ private:
     int lastSamplerPolyModeIndex = -1;
     int lastSepSrcIndex = -1;
     float lastAtk = 2.0f, lastDec = 250.0f, lastSus = 1.0f, lastRel = 180.0f, lastCrv = 0.0f;
+    float lastPAmt = 0.0f, lastPDec = 40.0f, lastLStr = 0.2f, lastLEnd = 0.7f, lastLXf = 0.05f;
+    bool  lastLoopOn = false;
     SeparationProfile lastProfile;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SeparationBar)

@@ -172,7 +172,7 @@ public:
     std::function<void()> onMutateUndoRequested;
     std::function<void(const juce::File&)> onFileDropped;
 
-    bool mutateIncludePitch    = true;
+    bool mutateIncludePitch    = false;
     bool mutateIncludeOffset   = true;
     bool mutateIncludeFilter   = false;
     bool mutateIncludePanWidth = false;

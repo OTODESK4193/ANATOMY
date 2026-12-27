@@ -69,6 +69,14 @@ void WaveformComponent::setLaneProperties(AnatomyAudioProcessor& p, int laneIdx)
     laneIndex = laneIdx;
 }
 
+bool WaveformComponent::isLoopOverlayActive() const noexcept
+{
+    return laneIndex == 0
+        && processor != nullptr
+        && processor->getSeparationMode() == SeparationMode::Sampler
+        && processor->isSamplerLoopEnabled();
+}
+
 void WaveformComponent::setPlayheadMs(float ms) noexcept
 {
     const bool wasActive = (playheadMs >= 0.0f);
@@ -1005,6 +1013,150 @@ void WaveformComponent::paint(juce::Graphics& g)
         }
     }
 
+    // 5.5 Phase 4: Sampler Crossfade Loop マーカー (完全一致 ms 座標 + 等電力 cos/sin クロスフェード描画 + ドラッグ対応)
+    if (isLoopOverlayActive())
+    {
+        double refTotalMs = 0.0, lsMs = 0.0, leMs = 0.0, xfMs = 0.0;
+        if (processor->getSamplerLoopBoundsMs(refTotalMs, lsMs, leMs, xfMs))
+        {
+            const float lx0 = getXFromMs(static_cast<float>(lsMs));
+            const float lx1 = getXFromMs(static_cast<float>(leMs));
+            const float xfW = std::max(0.0f, lx1 - getXFromMs(static_cast<float>(std::max(lsMs, leMs - xfMs))));
+            const float visL = std::max(0.0f, lx0);
+            const float visR = std::min(w, lx1);
+
+            const juce::Colour lpCol = AnatomyColors::sage;
+            const juce::Colour xfCol = AnatomyColors::accentFull;
+
+            if (visR > visL)
+            {
+                // ループ本体ハイライト
+                g.setColour(lpCol.withAlpha(AnatomyColors::isLight ? 0.13f : 0.16f));
+                g.fillRect(visL, 1.0f, visR - visL, h - 2.0f);
+
+                // LS 側のクロスフェード読込元ゴースト帯 [LS .. LS + xfW]
+                if (xfW > 2.0f)
+                {
+                    const float srcL = std::max(0.0f, lx0);
+                    const float srcR = std::min(w, lx0 + xfW);
+                    if (srcR > srcL)
+                    {
+                        g.setColour(xfCol.withAlpha(AnatomyColors::isLight ? 0.10f : 0.14f));
+                        g.fillRect(srcL, 1.0f, srcR - srcL, h - 2.0f);
+                        g.setColour(xfCol.withAlpha(0.55f));
+                        const float srcDash[2] = { 2.0f, 2.0f };
+                        g.drawDashedLine(juce::Line<float>(srcR, 14.0f, srcR, h - 2.0f), srcDash, 2, 0.9f);
+                    }
+                    // 上端のコネクタライン (LS+xf -> LE-xf へブレンドされることを視覚表示)
+                    if (lx0 + xfW < lx1 - xfW)
+                    {
+                        g.setColour(xfCol.withAlpha(0.40f));
+                        const float connDash[2] = { 3.0f, 3.0f };
+                        g.drawDashedLine(juce::Line<float>(lx0 + xfW * 0.5f, 15.0f, lx1 - xfW * 0.5f, 15.0f), connDash, 2, 0.9f);
+                    }
+                }
+
+                // LE 側の等電力 cos/sin クロスフェード領域 [LE - xfW .. LE]
+                if (xfW > 2.0f)
+                {
+                    const float xfStartX = std::max(visL, lx1 - xfW);
+                    const float curveTop = 18.0f;
+                    const float curveBtm = h - 4.0f;
+                    const float curveH   = std::max(12.0f, curveBtm - curveTop);
+
+                    juce::Path outFill, outCurve, inCurve;
+                    outFill.startNewSubPath(xfStartX, curveBtm);
+                    constexpr int kSeg = 20;
+                    for (int i = 0; i <= kSeg; ++i)
+                    {
+                        const float t = static_cast<float>(i) / static_cast<float>(kSeg);
+                        const float px = xfStartX + (lx1 - xfStartX) * t;
+                        const float gOut = std::cos(t * juce::MathConstants<float>::halfPi);
+                        const float gIn  = std::sin(t * juce::MathConstants<float>::halfPi);
+                        const float yOut = curveBtm - gOut * curveH;
+                        const float yIn  = curveBtm - gIn  * curveH;
+                        outFill.lineTo(px, yOut);
+                        if (i == 0)
+                        {
+                            outCurve.startNewSubPath(px, yOut);
+                            inCurve.startNewSubPath(px, yIn);
+                        }
+                        else
+                        {
+                            outCurve.lineTo(px, yOut);
+                            inCurve.lineTo(px, yIn);
+                        }
+                    }
+                    outFill.lineTo(lx1, curveBtm);
+                    outFill.closeSubPath();
+
+                    g.setColour(xfCol.withAlpha(AnatomyColors::isLight ? 0.14f : 0.18f));
+                    g.fillPath(outFill);
+
+                    g.setColour(xfCol.withAlpha(0.95f));
+                    g.strokePath(outCurve, juce::PathStrokeType(1.5f));
+
+                    g.setColour(lpCol.withAlpha(0.88f));
+                    const float inDash[2] = { 3.0f, 2.0f };
+                    juce::Path dashedIn;
+                    juce::PathStrokeType(1.3f).createDashedStroke(dashedIn, inCurve, inDash, 2);
+                    g.fillPath(dashedIn);
+
+                    // クロスフェード幅ラベル
+                    if (xfW >= 26.0f && xfStartX >= 0.0f && lx1 <= w)
+                    {
+                        const juce::String xfTxt = "XF " + ((xfMs >= 10.0) ? juce::String(juce::roundToInt(xfMs)) : juce::String(xfMs, 1)) + "ms";
+                        const int tw = 44;
+                        const float tx = juce::jlimit(2.0f, w - tw - 2.0f, xfStartX + (lx1 - xfStartX - tw) * 0.5f);
+                        g.setColour(AnatomyColors::scopeBg.withAlpha(0.82f));
+                        g.fillRoundedRectangle(tx, curveBtm - 15.0f, static_cast<float>(tw), 12.0f, 2.5f);
+                        g.setFont(AnatomyColors::monoFont(7.2f, true));
+                        g.setColour(AnatomyColors::emphasisColour(xfCol, 0.16f));
+                        g.drawText(xfTxt, static_cast<int>(tx), static_cast<int>(curveBtm - 15.0f), tw, 12, juce::Justification::centred, false);
+                    }
+                }
+            }
+
+            // XF ドラッグハンドル (ドット)
+            const float xfHandleX = juce::jlimit(0.0f, w, lx1 - xfW);
+            const float xfHandleY = 22.0f;
+            if (lx1 >= 0.0f && lx1 <= w)
+            {
+                const bool xfActive = (currentDragMode == DragMode::LoopXfadeHandle);
+                g.setColour(AnatomyColors::scopeBg);
+                g.fillEllipse(xfHandleX - 5.0f, xfHandleY - 5.0f, 10.0f, 10.0f);
+                g.setColour(xfActive ? xfCol.brighter(0.25f) : xfCol);
+                g.fillEllipse(xfHandleX - 3.6f, xfHandleY - 3.6f, 7.2f, 7.2f);
+                g.setColour(AnatomyColors::contrastTextFor(xfCol));
+                g.drawEllipse(xfHandleX - 3.6f, xfHandleY - 3.6f, 7.2f, 7.2f, 0.8f);
+            }
+
+            const float dash[2] = { 3.0f, 2.5f };
+            const bool lsActive = (currentDragMode == DragMode::LoopStartMarker);
+            const bool leActive = (currentDragMode == DragMode::LoopEndMarker);
+            if (lx0 >= -2.0f && lx0 <= w + 2.0f)
+            {
+                g.setColour(lsActive ? lpCol.brighter(0.20f) : lpCol.withAlpha(0.95f));
+                g.drawDashedLine(juce::Line<float>(lx0, 1.0f, lx0, h - 1.0f), dash, 2, lsActive ? 1.8f : 1.3f);
+                const float pillX = juce::jlimit(0.0f, w - 18.0f, lx0 + 1.0f);
+                g.fillRoundedRectangle(pillX, 2.0f, 18.0f, 12.0f, 2.5f);
+                g.setFont(AnatomyColors::monoFont(7.6f, true));
+                g.setColour(AnatomyColors::contrastTextFor(lpCol));
+                g.drawText("LS", static_cast<int>(pillX), 2, 18, 12, juce::Justification::centred, false);
+            }
+            if (lx1 >= -2.0f && lx1 <= w + 2.0f)
+            {
+                g.setColour(leActive ? lpCol.brighter(0.20f) : lpCol.withAlpha(0.95f));
+                g.drawDashedLine(juce::Line<float>(lx1, 1.0f, lx1, h - 1.0f), dash, 2, leActive ? 1.8f : 1.3f);
+                const float pillX = juce::jlimit(0.0f, w - 18.0f, lx1 - 19.0f);
+                g.fillRoundedRectangle(pillX, 2.0f, 18.0f, 12.0f, 2.5f);
+                g.setFont(AnatomyColors::monoFont(7.6f, true));
+                g.setColour(AnatomyColors::contrastTextFor(lpCol));
+                g.drawText("LE", static_cast<int>(pillX), 2, 18, 12, juce::Justification::centred, false);
+            }
+        }
+    }
+
     // 6. リアルタイム・プレイヘッドレーザー (6B)
     if (playheadMs >= 0.0f)
     {
@@ -1055,10 +1207,25 @@ void WaveformComponent::paint(juce::Graphics& g)
     // 9. テレメトリ HUD (ドラッグ時は精密オーバーレイ、通常時は右上マイクロバッジ)
     if (currentDragMode == DragMode::StartMarker || currentDragMode == DragMode::EndMarker
         || currentDragMode == DragMode::FadeInHandle || currentDragMode == DragMode::FadeOutHandle
-        || currentDragMode == DragMode::FadeInTension || currentDragMode == DragMode::FadeOutTension)
+        || currentDragMode == DragMode::FadeInTension || currentDragMode == DragMode::FadeOutTension
+        || currentDragMode == DragMode::LoopStartMarker || currentDragMode == DragMode::LoopEndMarker
+        || currentDragMode == DragMode::LoopXfadeHandle)
     {
         juce::String hudText;
-        if (currentDragMode == DragMode::StartMarker || currentDragMode == DragMode::EndMarker)
+        if (currentDragMode == DragMode::LoopStartMarker || currentDragMode == DragMode::LoopEndMarker
+            || currentDragMode == DragMode::LoopXfadeHandle)
+        {
+            double refMs = 0.0, lsMs = 0.0, leMs = 0.0, xfMs = 0.0;
+            if (processor != nullptr && processor->getSamplerLoopBoundsMs(refMs, lsMs, leMs, xfMs))
+            {
+                const double lpLen = std::max(0.0, leMs - lsMs);
+                const int xfPct = juce::roundToInt(processor->getSamplerLoopXfade() * 100.0f);
+                hudText = "LOOP " + juce::String(lsMs, 1) + "ms .. " + juce::String(leMs, 1) + "ms"
+                        + "  (" + juce::String(lpLen, 1) + "ms)  XF " + juce::String(xfMs, 1) + "ms ("
+                        + juce::String(xfPct) + "%)";
+            }
+        }
+        else if (currentDragMode == DragMode::StartMarker || currentDragMode == DragMode::EndMarker)
         {
             const float selLen = std::max(0.0f, endOffsetMs - startOffsetMs);
             hudText = "IN " + juce::String(startOffsetMs, 1) + "ms  OUT " + juce::String(endOffsetMs, 1)
@@ -1246,6 +1413,58 @@ void WaveformComponent::mouseDown(const juce::MouseEvent& e)
             }
             setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
         };
+
+        // 0. Sampler Crossfade Loop マーカー / XF ハンドル直接ドラッグ判定 (最優先)
+        if (isLoopOverlayActive())
+        {
+            double refTotalMs = 0.0, lsMs = 0.0, leMs = 0.0, xfMs = 0.0;
+            if (processor->getSamplerLoopBoundsMs(refTotalMs, lsMs, leMs, xfMs))
+            {
+                const float lx0 = getXFromMs(static_cast<float>(lsMs));
+                const float lx1 = getXFromMs(static_cast<float>(leMs));
+                const float xfW = std::max(0.0f, lx1 - getXFromMs(static_cast<float>(std::max(lsMs, leMs - xfMs))));
+                const float xfHandleX = juce::jlimit(0.0f, w, lx1 - xfW);
+
+                const bool hitXf = (std::abs(mx - xfHandleX) <= 8.0f && std::abs(my - 22.0f) <= 8.0f);
+                const float lsPillX = juce::jlimit(0.0f, w - 18.0f, lx0 + 1.0f);
+                const float lePillX = juce::jlimit(0.0f, w - 18.0f, lx1 - 19.0f);
+                const bool hitLs = (my <= 16.0f && mx >= lsPillX - 2.0f && mx <= lsPillX + 20.0f) || (std::abs(mx - lx0) <= 6.0f);
+                const bool hitLe = (my <= 16.0f && mx >= lePillX - 2.0f && mx <= lePillX + 20.0f) || (std::abs(mx - lx1) <= 6.0f);
+
+                if (hitXf)
+                {
+                    currentDragMode = DragMode::LoopXfadeHandle;
+                    dragLoopRefTotalMs = refTotalMs; dragLoopLsMs = lsMs; dragLoopLeMs = leMs; dragLoopXfMs = xfMs;
+                    dragStartMouseXf = e.position.x;
+                    setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+                    return;
+                }
+                if (hitLs && hitLe)
+                {
+                    currentDragMode = (std::abs(mx - lx0) <= std::abs(mx - lx1)) ? DragMode::LoopStartMarker : DragMode::LoopEndMarker;
+                    dragLoopRefTotalMs = refTotalMs; dragLoopLsMs = lsMs; dragLoopLeMs = leMs; dragLoopXfMs = xfMs;
+                    dragStartMouseXf = e.position.x;
+                    setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+                    return;
+                }
+                if (hitLs)
+                {
+                    currentDragMode = DragMode::LoopStartMarker;
+                    dragLoopRefTotalMs = refTotalMs; dragLoopLsMs = lsMs; dragLoopLeMs = leMs; dragLoopXfMs = xfMs;
+                    dragStartMouseXf = e.position.x;
+                    setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+                    return;
+                }
+                if (hitLe)
+                {
+                    currentDragMode = DragMode::LoopEndMarker;
+                    dragLoopRefTotalMs = refTotalMs; dragLoopLsMs = lsMs; dragLoopLeMs = leMs; dragLoopXfMs = xfMs;
+                    dragStartMouseXf = e.position.x;
+                    setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+                    return;
+                }
+            }
+        }
 
         // 1. 上部 ▶ / ◀ 三角形マーカー判定
         if (my <= 18.0f)
@@ -1472,6 +1691,48 @@ void WaveformComponent::mouseDrag(const juce::MouseEvent& e)
         repaint();
         break;
     }
+    case DragMode::LoopStartMarker:
+    case DragMode::LoopEndMarker:
+    {
+        if (processor == nullptr || dragLoopRefTotalMs <= 0.0) break;
+        setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+        const double srUse = (processor->getFileSampleRate() > 0.0) ? processor->getFileSampleRate() : 44100.0;
+        const double minGapMs = (32.0 / srUse) * 1000.0;
+        const double fmS = (endOffsetMs > 0.0f && startOffsetMs > 0.0f) ? static_cast<double>(startOffsetMs) : 0.0;
+        const double fmE = (endOffsetMs > 0.0f) ? std::min(dragLoopRefTotalMs, static_cast<double>(endOffsetMs)) : dragLoopRefTotalMs;
+        double targetMs = static_cast<double>(getMsFromX(e.position.x));
+
+        if (currentDragMode == DragMode::LoopStartMarker)
+        {
+            const double curLeMs = juce::jlimit(fmS + minGapMs, fmE, dragLoopLeMs);
+            targetMs = juce::jlimit(fmS, std::max(fmS, curLeMs - minGapMs), targetMs);
+            const float newRatio = juce::jlimit(0.0f, 0.998f, static_cast<float>(targetMs / dragLoopRefTotalMs));
+            if (auto* p = processor->apvts.getParameter("samplerLoopStart"))
+                p->setValueNotifyingHost(p->convertTo0to1(newRatio));
+        }
+        else
+        {
+            const double curLsMs = juce::jlimit(fmS, std::max(fmS, fmE - minGapMs), dragLoopLsMs);
+            targetMs = juce::jlimit(std::min(fmE, curLsMs + minGapMs), fmE, targetMs);
+            const float newRatio = juce::jlimit(0.002f, 1.0f, static_cast<float>(targetMs / dragLoopRefTotalMs));
+            if (auto* p = processor->apvts.getParameter("samplerLoopEnd"))
+                p->setValueNotifyingHost(p->convertTo0to1(newRatio));
+        }
+        repaint();
+        break;
+    }
+    case DragMode::LoopXfadeHandle:
+    {
+        if (processor == nullptr || dragLoopLeMs <= dragLoopLsMs) break;
+        setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+        const double curMs = static_cast<double>(getMsFromX(e.position.x));
+        const double lpLen = std::max(1.0, dragLoopLeMs - dragLoopLsMs);
+        const float xfRatio = juce::jlimit(0.0f, 0.45f, static_cast<float>((dragLoopLeMs - curMs) / lpLen));
+        if (auto* p = processor->apvts.getParameter("samplerLoopXfade"))
+            p->setValueNotifyingHost(p->convertTo0to1(xfRatio));
+        repaint();
+        break;
+    }
     case DragMode::ScrollWaveform:
     {
         if (e.position.getDistanceFrom(pointerDownPos) > 4.0f)
@@ -1571,6 +1832,27 @@ void WaveformComponent::mouseMove(const juce::MouseEvent& e)
     float startX = getXFromMs(startOffsetMs);
     float endX = getXFromMs(endOffsetMs);
     float drawEndX = std::min(w - 2.0f, endX);
+
+    if (isLoopOverlayActive())
+    {
+        double refTotalMs = 0.0, lsMs = 0.0, leMs = 0.0, xfMs = 0.0;
+        if (processor->getSamplerLoopBoundsMs(refTotalMs, lsMs, leMs, xfMs))
+        {
+            const float lx0 = getXFromMs(static_cast<float>(lsMs));
+            const float lx1 = getXFromMs(static_cast<float>(leMs));
+            const float xfW = std::max(0.0f, lx1 - getXFromMs(static_cast<float>(std::max(lsMs, leMs - xfMs))));
+            const float xfHandleX = juce::jlimit(0.0f, w, lx1 - xfW);
+            const float lsPillX = juce::jlimit(0.0f, w - 18.0f, lx0 + 1.0f);
+            const float lePillX = juce::jlimit(0.0f, w - 18.0f, lx1 - 19.0f);
+            if ((std::abs(mx - xfHandleX) <= 8.0f && std::abs(my - 22.0f) <= 8.0f)
+                || (my <= 16.0f && mx >= lsPillX - 2.0f && mx <= lsPillX + 20.0f) || (std::abs(mx - lx0) <= 6.0f)
+                || (my <= 16.0f && mx >= lePillX - 2.0f && mx <= lePillX + 20.0f) || (std::abs(mx - lx1) <= 6.0f))
+            {
+                setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+                return;
+            }
+        }
+    }
 
     if (my <= 18.0f && ((mx >= startX - 6.0f && mx <= startX + 16.0f) || (mx >= drawEndX - 16.0f && mx <= drawEndX + 8.0f)))
     {

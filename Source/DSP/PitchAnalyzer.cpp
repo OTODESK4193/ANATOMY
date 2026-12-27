@@ -16,7 +16,8 @@ PitchAnalyzer::AnalysisResult PitchAnalyzer::analyzeOmni(const juce::AudioBuffer
     if (buffer.getNumSamples() < 128 || sampleRate <= 0.0) return res;
 
     bool isMinor = false;
-    const int fileKey = parseKeyFromFileName(fileName, isMinor);
+    bool hasExplicitOctave = false;
+    const int fileKey = parseKeyFromFileNameDetailed(fileName, isMinor, hasExplicitOctave);
 
     const int numSamples = buffer.getNumSamples();
     const int numCh = buffer.getNumChannels();
@@ -76,7 +77,7 @@ PitchAnalyzer::AnalysisResult PitchAnalyzer::analyzeOmni(const juce::AudioBuffer
 
     const int dspKey = (detectedHz > 0.0f) ? static_cast<int>(std::round(hzToMidiNote(detectedHz, dspCents))) : -1;
 
-    if (fileKey >= 0)
+    if (fileKey >= 0 && hasExplicitOctave)
     {
         res.rootNote = juce::jlimit(0, 127, fileKey);
         res.centsOffset = dspCents;
@@ -92,6 +93,16 @@ PitchAnalyzer::AnalysisResult PitchAnalyzer::analyzeOmni(const juce::AudioBuffer
         res.centsOffset = dspCents;
         res.confidence = 0.85f;
         res.detectedKeyStr = juce::MidiMessage::getMidiNoteName(res.rootNote, true, true, 4);
+        return res;
+    }
+
+    if (fileKey >= 0)
+    {
+        res.rootNote = juce::jlimit(0, 127, fileKey);
+        res.centsOffset = 0.0f;
+        res.confidence = 0.65f;
+        res.detectedKeyStr = juce::MidiMessage::getMidiNoteName(res.rootNote, true, true, 4);
+        res.isMinor = isMinor;
         return res;
     }
 
@@ -170,23 +181,13 @@ float PitchAnalyzer::analyzePitchYin(const float* samples, int numSamples, doubl
     return static_cast<float>(sampleRate / betterTau);
 }
 
-int PitchAnalyzer::parseKeyFromFileName(const juce::String& fileName, bool& outIsMinor)
+namespace
 {
-    outIsMinor = false;
-    if (fileName.isEmpty()) return -1;
-
-    const std::string str = fileName.toStdString();
-    static const std::regex octKeyRegex(
-        R"((?:^|[\s_\-\(\)\[\]])([A-G][#b]?)(?:_|\-|\s)?(-?\d)(m|maj|min|minor|major)?(?:_|\-|\s|\.|\)|$))",
-        std::regex::icase);
-    std::smatch match;
-    if (std::regex_search(str, match, octKeyRegex))
+    int noteAndOctaveToMidi(std::string noteName, int octave, std::string scaleType, bool& outIsMinor)
     {
-        std::string noteName = match[1].str();
-        const int octave = std::stoi(match[2].str());
-        std::string scaleType = match[3].str();
-
-        if (!noteName.empty()) noteName[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(noteName[0])));
+        outIsMinor = false;
+        if (!noteName.empty())
+            noteName[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(noteName[0])));
         if (noteName.length() >= 2 && (noteName[1] == 'b' || noteName[1] == 'B'))
         {
             switch (noteName[0])
@@ -212,6 +213,61 @@ int PitchAnalyzer::parseKeyFromFileName(const juce::String& fileName, bool& outI
                 return (octave + 1) * 12 + i;
             }
         }
+        return -1;
+    }
+}
+
+int PitchAnalyzer::parseKeyFromFileName(const juce::String& fileName, bool& outIsMinor)
+{
+    bool hasExplicitOctave = false;
+    return parseKeyFromFileNameDetailed(fileName, outIsMinor, hasExplicitOctave);
+}
+
+int PitchAnalyzer::parseKeyFromFileNameDetailed(const juce::String& fileName, bool& outIsMinor, bool& outHasExplicitOctave)
+{
+    outIsMinor = false;
+    outHasExplicitOctave = false;
+    if (fileName.isEmpty()) return -1;
+
+    const std::string str = fileName.toStdString();
+    std::smatch match;
+
+    // 1. 最優先: 明示的な 1 桁オクターブ表記 (例: C#3, A-1, D#2m, F#4_Bass)
+    static const std::regex octKeyRegex(
+        R"((?:^|[\s_\-\(\)\[\]])([A-G][#b]?)(?:_|\-|\s)?(-?\d)(m|maj|min|minor|major)?(?:_|\-|\s|\.|\)|$))",
+        std::regex::icase);
+    if (std::regex_search(str, match, octKeyRegex))
+    {
+        const int midi = noteAndOctaveToMidi(match[1].str(), std::stoi(match[2].str()), match[3].str(), outIsMinor);
+        if (midi >= 0) { outHasExplicitOctave = true; return midi; }
+    }
+
+    // 2. 第2優先: 音名に直結したゼロ埋め 2 桁オクターブ (例: Bass_C#03.wav -> C#3)
+    static const std::regex zeroPadOctRegex(
+        R"((?:^|[\s_\-\(\)\[\]])([A-G][#b]?)(0[0-8])(m|maj|min|minor|major)?(?:_|\-|\s|\.|\)|$))",
+        std::regex::icase);
+    if (std::regex_search(str, match, zeroPadOctRegex))
+    {
+        const int midi = noteAndOctaveToMidi(match[1].str(), std::stoi(match[2].str()), match[3].str(), outIsMinor);
+        if (midi >= 0) { outHasExplicitOctave = true; return midi; }
+    }
+
+    // 3. 第3優先 (YIN 失敗時救済): #/b 付き音名または小文字スケール表記付きキー (大文字 icase なし)
+    //    例: SSF_Clap_C#_03.wav -> C#3, Pad_Am_120.wav -> A3 (YIN が取れれば YIN を優先)
+    static const std::regex looseKeyRegex(
+        R"((?:^|[\s_\-\(\)\[\]])(?:([A-G][#b])|([A-G][#b]?)(min|minor|maj|major|m))(?:([_\-\s]+)(0?[0-7]))?(?:_|\-|\s|\.|\)|$))");
+    if (std::regex_search(str, match, looseKeyRegex))
+    {
+        const std::string noteName  = match[1].matched ? match[1].str() : match[2].str();
+        const std::string scaleType = match[3].matched ? match[3].str() : std::string();
+        int octave = 3;
+        if (match[5].matched)
+        {
+            const int parsed = std::stoi(match[5].str());
+            octave = (parsed >= 1 && parsed <= 6) ? parsed : 3;
+        }
+        const int midi = noteAndOctaveToMidi(noteName, octave, scaleType, outIsMinor);
+        if (midi >= 0) { outHasExplicitOctave = false; return midi; }
     }
     return -1;
 }

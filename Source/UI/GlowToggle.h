@@ -235,8 +235,10 @@ private:
 class LaneSubTabBar final : public juce::Component
 {
 public:
-    LaneSubTabBar(std::function<juce::Colour()> colourGetter, bool verticalLayout = true)
-        : accentGetter(std::move(colourGetter)), vertical(verticalLayout)
+    LaneSubTabBar(std::function<juce::Colour()> colourGetter, bool verticalLayout = true,
+                  const juce::String& firstLabel = "MAIN", const juce::String& secondLabel = "MIX")
+        : accentGetter(std::move(colourGetter)), vertical(verticalLayout),
+          label0(firstLabel), label1(secondLabel)
     {
     }
 
@@ -268,7 +270,7 @@ public:
         const juce::Colour accent = accentGetter ? accentGetter() : AnatomyColors::accentTransient;
         const bool light = AnatomyColors::isLight;
 
-        auto drawOne = [&](juce::Rectangle<float> r, const char* label, int idx) {
+        auto drawOne = [&](juce::Rectangle<float> r, const juce::String& label, int idx) {
             const bool isOn = (activeTab == idx);
             if (isOn)
             {
@@ -306,14 +308,14 @@ public:
         if (vertical)
         {
             const float halfH = (b.getHeight() - 3.0f) * 0.5f;
-            drawOne(b.withHeight(halfH), "MAIN", 0);
-            drawOne(b.withY(b.getY() + halfH + 3.0f).withHeight(halfH), "MIX", 1);
+            drawOne(b.withHeight(halfH), label0, 0);
+            drawOne(b.withY(b.getY() + halfH + 3.0f).withHeight(halfH), label1, 1);
         }
         else
         {
             const float halfW = (b.getWidth() - 2.0f) * 0.5f;
-            drawOne(b.withWidth(halfW), "MAIN", 0);
-            drawOne(b.withX(b.getX() + halfW + 2.0f).withWidth(halfW), "MIX", 1);
+            drawOne(b.withWidth(halfW), label0, 0);
+            drawOne(b.withX(b.getX() + halfW + 2.0f).withWidth(halfW), label1, 1);
         }
     }
 
@@ -330,6 +332,8 @@ public:
 private:
     std::function<juce::Colour()> accentGetter;
     bool vertical = true;
+    juce::String label0 { "MAIN" };
+    juce::String label1 { "MIX" };
     int activeTab = 0;
     bool dirty[2] = { false, false };
 };
@@ -386,6 +390,111 @@ public:
     }
 
 private:
+    std::function<juce::Colour()> accentGetter;
+};
+
+/**
+ * OneShotActionButton
+ * ON/OFF 状態を持たないワンショット実行用ボタン (AUTO / MATCH 等)。
+ * Idle 時はニュートラル外観でトグルスイッチとの誤認を防ぎ、
+ * 実行直後のみ一時的に結果テキストとアクセント/エラー色でフラッシュ表示する。
+ */
+class OneShotActionButton final : public juce::TextButton,
+                                  private juce::Timer
+{
+public:
+    enum class FeedbackKind { None, Success, Fail };
+
+    OneShotActionButton(const juce::String& idleText,
+                        std::function<juce::Colour()> colourGetter)
+        : juce::TextButton(idleText), baseLabel(idleText), accentGetter(std::move(colourGetter))
+    {
+        setClickingTogglesState(false);
+    }
+
+    ~OneShotActionButton() override
+    {
+        stopTimer();
+    }
+
+    void triggerFeedback(const juce::String& tempText, FeedbackKind kind, int durationMs = 1800)
+    {
+        feedbackKind = kind;
+        feedbackText = tempText;
+        stopTimer();
+        startTimer(std::max(300, durationMs));
+        repaint();
+    }
+
+    void clearFeedback()
+    {
+        stopTimer();
+        feedbackKind = FeedbackKind::None;
+        feedbackText.clear();
+        repaint();
+    }
+
+    void paintButton(juce::Graphics& g, bool highlighted, bool down) override
+    {
+        const auto r = getLocalBounds().toFloat().reduced(0.5f);
+        const bool enabled = isEnabled();
+        const bool light = AnatomyColors::isLight;
+        const juce::Colour accent = accentGetter ? accentGetter() : AnatomyColors::accentTransient;
+        constexpr float rad = 3.0f;
+
+        juce::Colour bg, border, fg;
+        juce::String label = baseLabel;
+
+        if (!enabled)
+        {
+            bg = AnatomyColors::knobTrack.withAlpha(light ? 0.28f : 0.30f);
+            border = AnatomyColors::panelLine.withAlpha(0.55f);
+            fg = AnatomyColors::textDim.withAlpha(0.45f);
+        }
+        else if (feedbackKind == FeedbackKind::Success)
+        {
+            bg = accent;
+            border = accent.brighter(0.18f);
+            fg = AnatomyColors::contrastTextFor(accent);
+            label = feedbackText;
+        }
+        else if (feedbackKind == FeedbackKind::Fail)
+        {
+            const juce::Colour err = AnatomyColors::rose;
+            bg = err.withAlpha(light ? 0.22f : 0.28f);
+            border = err.withAlpha(0.85f);
+            fg = AnatomyColors::emphasisColour(err, 0.16f);
+            label = feedbackText;
+        }
+        else
+        {
+            bg = light
+                ? AnatomyColors::knobTrack.brighter(down ? 0.08f : (highlighted ? 0.42f : 0.32f))
+                : AnatomyColors::knobTrack.brighter(down ? 0.22f : (highlighted ? 0.16f : 0.06f));
+            border = highlighted ? accent.withAlpha(0.75f) : AnatomyColors::panelLine.brighter(light ? -0.08f : 0.10f);
+            fg = highlighted ? AnatomyColors::emphasisColour(accent, 0.16f) : AnatomyColors::text.withAlpha(0.88f);
+        }
+
+        g.setColour(bg);
+        g.fillRoundedRectangle(r, rad);
+        g.setColour(border);
+        g.drawRoundedRectangle(r, rad, (feedbackKind != FeedbackKind::None && enabled) ? 1.05f : 0.9f);
+
+        const float fs = (getHeight() <= 14) ? 7.4f : 8.0f;
+        g.setFont(AnatomyColors::monoFont(fs, true));
+        g.setColour(fg);
+        g.drawFittedText(label, getLocalBounds().reduced(2, 0), juce::Justification::centred, 1, 0.78f);
+    }
+
+private:
+    void timerCallback() override
+    {
+        clearFeedback();
+    }
+
+    juce::String baseLabel;
+    juce::String feedbackText;
+    FeedbackKind feedbackKind = FeedbackKind::None;
     std::function<juce::Colour()> accentGetter;
 };
 

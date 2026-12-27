@@ -174,6 +174,7 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
     addAndMakeVisible(themeCombo);
 
     // --- 1.5段目: Separation Engine Bar ---
+    separationBar.onLoopVisualChanged = [this] { fullMixLane.waveform.repaint(); };
     addAndMakeVisible(separationBar);
 
     // --- 2段目: FullMix & Layer (50% スプリット) ---

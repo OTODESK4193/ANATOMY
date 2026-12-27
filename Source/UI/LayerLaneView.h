@@ -175,24 +175,25 @@ public:
         attachRev   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processor.apvts, "layerReverse", revBtn);
         attachPhase = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processor.apvts, "layerPhaseInv", phaseBtn);
 
-        matchBtn.setButtonText("MATCH");
-        matchBtn.setTooltip("Auto-match Layer pitch to Tonal / FullMix root key (YIN PitchAnalyzer)");
+        matchBtn.setTooltip("Match Layer pitch once to Tonal / FullMix root key (YIN / filename)");
         matchBtn.onClick = [this] {
             float shiftSt = 0.0f;
             juce::String summary;
             if (processor.matchLayerPitchToReference(shiftSt, summary))
             {
+                const juce::String txt = (shiftSt >= 0.0f ? "+" : "") + juce::String(shiftSt, 1) + "st";
+                matchBtn.triggerFeedback(txt, OneShotActionButton::FeedbackKind::Success);
                 matchBtn.setTooltip(summary);
                 processor.offlineMixRenderer.triggerRender();
             }
             else
             {
+                matchBtn.triggerFeedback("N/A", OneShotActionButton::FeedbackKind::Fail);
                 matchBtn.setTooltip(summary);
             }
         };
         addAndMakeVisible(matchBtn);
-        matchBtn.setColour(juce::TextButton::buttonColourId, AnatomyColors::peach.withAlpha(AnatomyColors::isLight ? 0.18f : 0.24f));
-        matchBtn.setColour(juce::TextButton::textColourOffId, AnatomyColors::emphasisColour(AnatomyColors::peach, 0.14f));
+        matchBtn.setEnabled(processor.hasLayerMatchSource());
 
         subTabs.onTabChanged = [this](int) { applySubTabVisibility(); resized(); };
         addAndMakeVisible(subTabs);
@@ -224,8 +225,7 @@ public:
         }
         for (auto* l : { &lblOffset, &lblPitch, &lblGain, &lblPan, &lblWidth, &lblHpf, &lblLpf, &lblDuck, &lblDuckRel })
             l->setColour(juce::Label::textColourId, AnatomyColors::peach.withAlpha(0.92f));
-        matchBtn.setColour(juce::TextButton::buttonColourId, AnatomyColors::peach.withAlpha(AnatomyColors::isLight ? 0.18f : 0.24f));
-        matchBtn.setColour(juce::TextButton::textColourOffId, AnatomyColors::emphasisColour(AnatomyColors::peach, 0.14f));
+        matchBtn.repaint();
         subTabs.repaint();
         revBtn.repaint();
         phaseBtn.repaint();
@@ -242,6 +242,9 @@ public:
         const bool mainDirty = (std::abs(off) > 0.1f) || (std::abs(pitch) > 0.01f) || (std::abs(gain) > 0.01f) || (pMode < 0.5f);
         const bool mixDirty  = processor.isLaneMixDirty(3);
         subTabs.setTabDirtyFlags(mainDirty, mixDirty);
+        const bool canMatch = processor.hasLayerMatchSource();
+        if (matchBtn.isEnabled() != canMatch)
+            matchBtn.setEnabled(canMatch);
     }
 
     void updateSoloState()
@@ -292,6 +295,10 @@ public:
             g.fillRect(exportBtn.getRight() + 3, 8, 1, 15);
 
         g.fillRect(10, 30, getWidth() - 20, 1);
+
+        // REV/Ø トグルと MATCH ワンショットアクションボタン間のセパレーター
+        if (phaseBtn.getRight() + 3 < matchBtn.getX())
+            g.fillRect(phaseBtn.getRight() + 3, 35, 1, 12);
     }
 
     void resized() override
@@ -317,12 +324,12 @@ public:
         const int bayW = isMain ? 206 : 264;
         const int bayX = getWidth() - bayW - 10;
 
-        // 上段ユーティリティ行: [ REV | Ø | MATCH ]      [ MAIN | MIX ]
+        // 上段ユーティリティ行: [ REV | Ø ] | [ MATCH ]      [ MAIN | MIX ]
         const int utilY = 33;
         const int utilH = 16;
         revBtn.setBounds(bayX + 2, utilY, 32, utilH);
         phaseBtn.setBounds(bayX + 36, utilY, 22, utilH);
-        matchBtn.setBounds(bayX + 60, utilY, 44, utilH);
+        matchBtn.setBounds(bayX + 65, utilY, 46, utilH);
         subTabs.setBounds(bayX + bayW - 78, utilY, 76, utilH);
 
         if (isMain)
@@ -527,7 +534,7 @@ private:
     ValueKnob knobPan, knobWidth, knobHpf, knobLpf, knobDuck, knobDuckRel;
     CompactModeButton revBtn  { "REV", [] { return AnatomyColors::peach; }, "Reverse Layer audio buffer" };
     CompactModeButton phaseBtn{ juce::String::fromUTF8("Ø"), [] { return AnatomyColors::peach; }, "Invert Layer polarity (180 deg)" };
-    juce::TextButton matchBtn;
+    OneShotActionButton matchBtn{ "MATCH", [] { return AnatomyColors::peach; } };
     LaneSubTabBar subTabs{ [] { return AnatomyColors::peach; }, false };
 
     juce::Label lblOffset;

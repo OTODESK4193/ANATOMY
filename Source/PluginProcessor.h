@@ -199,9 +199,30 @@ public:
     float getLayerDuck() const noexcept      { return cachedLayerDuck    ? cachedLayerDuck->load(std::memory_order_relaxed) : 0.0f; }
     float getLayerDuckRelMs() const noexcept { return cachedLayerDuckRel ? cachedLayerDuckRel->load(std::memory_order_relaxed) : 80.0f; }
 
+    bool isSamplerLoopEnabled() const noexcept { return cachedSamplerLoopOn && cachedSamplerLoopOn->load(std::memory_order_relaxed) >= 0.5f; }
+    float getSamplerLoopStart() const noexcept { return cachedSamplerLoopStart ? cachedSamplerLoopStart->load(std::memory_order_relaxed) : 0.2f; }
+    float getSamplerLoopEnd() const noexcept   { return cachedSamplerLoopEnd ? cachedSamplerLoopEnd->load(std::memory_order_relaxed) : 0.7f; }
+    float getSamplerLoopXfade() const noexcept { return cachedSamplerLoopXfade ? cachedSamplerLoopXfade->load(std::memory_order_relaxed) : 0.05f; }
+    float getSamplerPitchEnvAmt() const noexcept { return cachedSamplerPitchEnvAmt ? cachedSamplerPitchEnvAmt->load(std::memory_order_relaxed) : 0.0f; }
+    float getSamplerPitchEnvDec() const noexcept { return cachedSamplerPitchEnvDec ? cachedSamplerPitchEnvDec->load(std::memory_order_relaxed) : 40.0f; }
+    bool getSamplerLoopBoundsMs(double& outRefTotalMs, double& outLsMs, double& outLeMs, double& outXfMs) const noexcept;
+
+    struct SamplerModParams
+    {
+        float pitchEnvAmtSt  = 0.0f;
+        float pitchEnvDecMs  = 40.0f;
+        bool  loopOn         = false;
+        float loopStartRatio = 0.2f;
+        float loopEndRatio   = 0.7f;
+        float loopXfadeRatio = 0.05f;
+    };
+
     // Phase 3: PitchAnalyzer (AUTO Root Note & LAYER MATCH)
+    PitchAnalyzer::AnalysisResult analyzeSamplerRootNote(juce::String* outSourceTag = nullptr) const;
     int detectSamplerRootNote() const;
     bool matchLayerPitchToReference(float& outShiftSt, juce::String& outSummary);
+    bool hasSamplerRootSource() const noexcept;
+    bool hasLayerMatchSource() const noexcept;
 
     // Phase 3: MUTATE (未ロックレーン同時ランダム化 + Undo)
     bool hasMutateUndo() const noexcept { return mutateUndoSnapshot.valid; }
@@ -387,7 +408,7 @@ public:
 private:
     juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
-    void generateVoiceSample(VoiceState& voice, float& outTransL, float& outTransR, float& outTonalL, float& outTonalR, float& outLayerL, float& outLayerR, float clickHold, float clickCurve, float transScale, float tonalScale, double hostSampleRate, int soloOverride = -1) noexcept;
+    void generateVoiceSample(VoiceState& voice, float& outTransL, float& outTransR, float& outTonalL, float& outTonalR, float& outLayerL, float& outLayerR, float clickHold, float clickCurve, float transScale, float tonalScale, double hostSampleRate, int soloOverride = -1, const SamplerModParams* samplerMod = nullptr) noexcept;
 
     void updateActiveSampleData();
     void cleanUpGarbageBin();
@@ -621,6 +642,15 @@ private:
     std::atomic<float>* cachedSamplerSus      = nullptr;
     std::atomic<float>* cachedSamplerRel      = nullptr;
     std::atomic<float>* cachedSamplerCurve    = nullptr;
+    std::atomic<float>* cachedSamplerPitchEnvAmt = nullptr;
+    std::atomic<float>* cachedSamplerPitchEnvDec = nullptr;
+    std::atomic<float>* cachedSamplerLoopOn      = nullptr;
+    std::atomic<float>* cachedSamplerLoopStart   = nullptr;
+    std::atomic<float>* cachedSamplerLoopEnd     = nullptr;
+    std::atomic<float>* cachedSamplerLoopXfade   = nullptr;
+    std::atomic<int>    canonicalLoopRefSamples  { 0 };
+    mutable std::atomic<bool> cachedHasRootSource       { false };
+    mutable std::atomic<bool> cachedHasLayerMatchSource { false };
     void initParamCache();
 
     // --- サンプラーモード用 (Mono / Poly 12音 + Repitch / Stretch + PicoSampler/Wavetable 準拠デクリック) ---

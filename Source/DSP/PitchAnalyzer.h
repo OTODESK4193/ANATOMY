@@ -28,6 +28,7 @@ public:
                                  float minFreq = 20.0f, float maxFreq = 1200.0f);
 
     static int parseKeyFromFileName(const juce::String& fileName, bool& outIsMinor);
+    static int parseKeyFromFileNameDetailed(const juce::String& fileName, bool& outIsMinor, bool& outHasExplicitOctave);
 
     // 2つの MIDI ノート間の最短半音シフト (-12 .. +12 にオクターブ畳み込み)
     static float computeShortestSemitoneShift(int srcNote, int targetNote, float srcCents = 0.0f, float targetCents = 0.0f) noexcept

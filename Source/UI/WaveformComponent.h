@@ -118,8 +118,9 @@ private:
     static constexpr float zoomMax = 1024.0f;
 
     // PicoSampler 方式 高精度ドラッグ状態
-    enum class DragMode { None, StartMarker, EndMarker, FadeInHandle, FadeOutHandle, FadeInTension, FadeOutTension, ScrollWaveform, ScrollBarThumb };
+    enum class DragMode { None, StartMarker, EndMarker, FadeInHandle, FadeOutHandle, FadeInTension, FadeOutTension, LoopStartMarker, LoopEndMarker, LoopXfadeHandle, ScrollWaveform, ScrollBarThumb };
     DragMode currentDragMode = DragMode::None;
+    bool isLoopOverlayActive() const noexcept;
 
     double dragStartParamMs = 0.0;
     float dragStartTension = 0.0f;
@@ -135,6 +136,10 @@ private:
     double dragAnchorFadeOutStartMs = 0.0;
     float  dragStartFadeInMs       = 0.0f;
     float  dragStartFadeOutMs      = 0.0f;
+    double dragLoopRefTotalMs      = 0.0;
+    double dragLoopLsMs            = 0.0;
+    double dragLoopLeMs            = 0.0;
+    double dragLoopXfMs            = 0.0;
 
     // クリック拡大判定用 (ドラッグと分離)
     juce::Point<float> pointerDownPos;
