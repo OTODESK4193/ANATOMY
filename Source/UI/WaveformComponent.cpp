@@ -598,27 +598,27 @@ void WaveformComponent::renderWaveformCache(float scaleFactor)
             peakPoly.closeSubPath();
             rmsPoly.closeSubPath();
 
-            // Peak 塗り (全テーマ高コントラスト・薄さ解消)
+            // Peak 塗り (実効 opacity 1.0 基準・全12テーマ高視認バランス)
             const bool light = AnatomyColors::isLight;
-            const juce::Colour peakCol = light ? waveColour.darker(0.08f) : waveColour.brighter(0.18f);
-            juce::ColourGradient peakGrad(peakCol.withAlpha(light ? 0.38f : 0.60f), 0.0f, 0.0f,
-                                          peakCol.withAlpha(light ? 0.38f : 0.60f), 0.0f, fh, false);
-            peakGrad.addColour(0.5, peakCol.withAlpha(light ? 0.24f : 0.38f));
+            const juce::Colour peakCol = light ? waveColour.darker(0.08f) : waveColour.brighter(0.16f);
+            juce::ColourGradient peakGrad(peakCol.withAlpha(light ? 0.36f : 0.48f), 0.0f, 0.0f,
+                                          peakCol.withAlpha(light ? 0.36f : 0.48f), 0.0f, fh, false);
+            peakGrad.addColour(0.5, peakCol.withAlpha(light ? 0.20f : 0.28f));
             g.setGradientFill(peakGrad);
             g.fillPath(peakPoly);
 
             // 2. RMS コア塗り (音の密度・エネルギー芯)
-            const juce::Colour rmsCol = light ? waveColour.darker(0.14f) : waveColour.brighter(0.32f);
-            juce::ColourGradient rmsGrad(rmsCol.withAlpha(light ? 0.80f : 0.90f), 0.0f, mid - ampScale * 0.5f,
-                                         rmsCol.withAlpha(light ? 0.80f : 0.90f), 0.0f, mid + ampScale * 0.5f, false);
-            rmsGrad.addColour(0.5, (light ? waveColour.darker(0.20f) : waveColour.brighter(0.45f)).withAlpha(light ? 0.92f : 0.98f));
+            const juce::Colour rmsCol = light ? waveColour.darker(0.14f) : waveColour.brighter(0.28f);
+            juce::ColourGradient rmsGrad(rmsCol.withAlpha(light ? 0.80f : 0.84f), 0.0f, mid - ampScale * 0.5f,
+                                         rmsCol.withAlpha(light ? 0.80f : 0.84f), 0.0f, mid + ampScale * 0.5f, false);
+            rmsGrad.addColour(0.5, (light ? waveColour.darker(0.20f) : waveColour.brighter(0.42f)).withAlpha(light ? 0.92f : 0.95f));
             g.setGradientFill(rmsGrad);
             g.fillPath(rmsPoly);
 
             // 3. クリスプ上下輪郭線 (暗背景・明背景ともにくっきり)
-            g.setColour(light ? waveColour.darker(0.22f) : waveColour.brighter(0.42f));
-            g.strokePath(upperEdge, juce::PathStrokeType(1.30f));
-            g.strokePath(lowerEdge, juce::PathStrokeType(1.30f));
+            g.setColour(light ? waveColour.darker(0.22f) : waveColour.brighter(0.38f));
+            g.strokePath(upperEdge, juce::PathStrokeType(1.25f));
+            g.strokePath(lowerEdge, juce::PathStrokeType(1.25f));
         }
     }
     else
@@ -781,25 +781,28 @@ void WaveformComponent::paint(juce::Graphics& g)
     const double totalMs = (static_cast<double>(numSamples) / sampleRate) * 1000.0;
     const double visibleMs = (zoomLevel > 0.0f) ? totalMs / static_cast<double>(zoomLevel) : totalMs;
 
-    // 2. 動的タイムルーラー (ズーム倍率に連動した繊細な縦 ms グリッド線 — 横線なし)
-    const double stepMs = chooseNiceTimeStepMs(visibleMs, w);
-    const double firstTickMs = std::ceil(static_cast<double>(viewOffsetMs) / stepMs) * stepMs;
-    const float rulerY = (zoomLevel > 1.05f) ? (h - 17.5f) : (h - 11.5f);
-
-    g.setFont(AnatomyColors::monoFont(expandedMode ? 9.0f : 8.0f, false));
-    for (double tMs = firstTickMs; tMs <= static_cast<double>(viewOffsetMs) + visibleMs + stepMs * 0.1; tMs += stepMs)
+    // 2. 動的タイムルーラー (ScopedSaveState でアルファ状態の漏洩を完全防止)
     {
-        const float gx = getXFromMs(static_cast<float>(tMs));
-        if (gx < 2.0f || gx > w - 2.0f) continue;
+        juce::Graphics::ScopedSaveState rulerState(g);
+        const double stepMs = chooseNiceTimeStepMs(visibleMs, w);
+        const double firstTickMs = std::ceil(static_cast<double>(viewOffsetMs) / stepMs) * stepMs;
+        const float rulerY = (zoomLevel > 1.05f) ? (h - 17.5f) : (h - 11.5f);
 
-        g.setColour(AnatomyColors::text.withAlpha(0.08f));
-        g.drawVerticalLine(static_cast<int>(std::round(gx)), 2.0f, h - 2.0f);
-
-        if (gx < w - 38.0f && gx > 24.0f)
+        g.setFont(AnatomyColors::monoFont(expandedMode ? 9.0f : 8.0f, false));
+        for (double tMs = firstTickMs; tMs <= static_cast<double>(viewOffsetMs) + visibleMs + stepMs * 0.1; tMs += stepMs)
         {
-            g.setColour(AnatomyColors::textDim.withAlpha(0.56f));
-            g.drawText(formatRulerMs(tMs), static_cast<int>(gx) + 2, static_cast<int>(rulerY), 48, 10,
-                       juce::Justification::centredLeft, false);
+            const float gx = getXFromMs(static_cast<float>(tMs));
+            if (gx < 2.0f || gx > w - 2.0f) continue;
+
+            g.setColour(AnatomyColors::text.withAlpha(0.08f));
+            g.drawVerticalLine(static_cast<int>(std::round(gx)), 2.0f, h - 2.0f);
+
+            if (gx < w - 38.0f && gx > 24.0f)
+            {
+                g.setColour(AnatomyColors::textDim.withAlpha(0.56f));
+                g.drawText(formatRulerMs(tMs), static_cast<int>(gx) + 2, static_cast<int>(rulerY), 48, 10,
+                           juce::Justification::centredLeft, false);
+            }
         }
     }
 
@@ -818,6 +821,8 @@ void WaveformComponent::paint(juce::Graphics& g)
 
     if (!cachedWaveformImage.isNull())
     {
+        // Direct2D では drawImage が fillType のアルファ値を乗算するため必ず 1.0 にリセット
+        g.setOpacity(1.0f);
         g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
         g.drawImage(cachedWaveformImage, bounds, juce::RectanglePlacement::stretchToFit);
     }
@@ -1098,7 +1103,8 @@ void WaveformComponent::paint(juce::Graphics& g)
             : (juce::String(static_cast<int>(std::round(totalMs))) + "ms");
         juce::String badge = "PK " + pkStr + "  " + lenStr;
         if (zoomLevel > 1.05f)
-            badge += "  x" + juce::String(zoomLevel, zoomLevel >= 10.0f ? 0 : 1);
+            badge += "  x" + ((zoomLevel >= 10.0f) ? juce::String(juce::roundToInt(zoomLevel))
+                                                   : juce::String(zoomLevel, 1));
 
         const int bw = std::min(static_cast<int>(w) - 18, 148);
         const juce::Rectangle<float> pill(w - static_cast<float>(bw) - 5.0f, 4.0f, static_cast<float>(bw), 14.0f);

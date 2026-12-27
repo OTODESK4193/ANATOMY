@@ -127,25 +127,6 @@ public:
         setupSamplerKnob(knobRel,   lblRel,   "REL",  " ms", AnatomyColors::accentTonal,     "samplerRel");
         setupSamplerKnob(knobCurve, lblCurve, "CRV",  "",    AnatomyColors::rose,            "samplerCurve");
 
-        // ROOT は MIDI ノート番号を C4 / D#3 のような音名で表示
-        knobRoot.textFromValueFunction = [](double v) -> juce::String {
-            const int note = juce::jlimit(0, 127, juce::roundToInt(v));
-            return juce::MidiMessage::getMidiNoteName(note, true, true, 4);
-        };
-        knobRoot.valueFromTextFunction = [](const juce::String& t) -> double {
-            return t.getDoubleValue();
-        };
-        knobRoot.setTooltip("Root MIDI note played at original pitch (double-click to reset C4)");
-
-        // SUS は % 表示、CRV は符号付き小数表示
-        knobSus.textFromValueFunction = [](double v) -> juce::String {
-            return juce::String(juce::roundToInt(v * 100.0)) + "%";
-        };
-        knobCurve.textFromValueFunction = [](double v) -> juce::String {
-            return (v >= 0.0 ? "+" : "") + juce::String(v, 2);
-        };
-        knobCurve.setTooltip("ADSR segment curvature (-1 Log / 0 Lin / +1 Exp)");
-
         attachClickHold   = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "clickLength", knobClickHold);
         attachSustainFade = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "clickCurve",  knobSustainFade);
 
@@ -160,6 +141,24 @@ public:
         attachSus   = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "samplerSus",      knobSus);
         attachRel   = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "samplerRel",      knobRel);
         attachCurve = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "samplerCurve",    knobCurve);
+
+        // SliderAttachment が textFromValueFunction を上書きするため、必ずアタッチ後に設定する
+        knobRoot.textFromValueFunction = [](double v) -> juce::String {
+            const int note = juce::jlimit(0, 127, juce::roundToInt(v));
+            return juce::MidiMessage::getMidiNoteName(note, true, true, 4);
+        };
+        knobRoot.valueFromTextFunction = [](const juce::String& t) -> double {
+            return t.getDoubleValue();
+        };
+        knobRoot.setTooltip("Root MIDI note played at original pitch (double-click to reset C4)");
+
+        knobSus.textFromValueFunction = [](double v) -> juce::String {
+            return juce::String(juce::roundToInt(v * 100.0)) + "%";
+        };
+        knobCurve.textFromValueFunction = [](double v) -> juce::String {
+            return (v >= 0.0 ? "+" : "") + juce::String(v, 2);
+        };
+        knobCurve.setTooltip("ADSR segment curvature (-1 Log / 0 Lin / +1 Exp)");
 
         knobRoot.updateText();
         knobSus.updateText();
