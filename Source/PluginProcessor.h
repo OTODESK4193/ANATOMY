@@ -29,6 +29,8 @@
 #include "DSP/BeforeAfterBypasser.h"
 #include "DSP/OfflineMixRenderer.h"
 #include "DSP/LaneMixProcessor.h"
+#include "DSP/AutoDuckFollower.h"
+#include "DSP/PitchAnalyzer.h"
 
 namespace ExportRecordingCore
 {
@@ -184,8 +186,27 @@ public:
     bool isLaneMixDirty(int laneIndex) const noexcept
     {
         const auto p = getLaneMixParams(laneIndex);
-        return LaneMixProcessor::isMixNonDefault(p.pan, p.width, p.hpfHz, p.lpfHz, isLaneReversed(laneIndex), p.phaseInv);
+        const bool baseDirty = LaneMixProcessor::isMixNonDefault(p.pan, p.width, p.hpfHz, p.lpfHz, isLaneReversed(laneIndex), p.phaseInv);
+        if (laneIndex == 2)
+            return baseDirty || (getTonalDuck() > 0.005f) || (std::abs(getTonalDuckRelMs() - 80.0f) > 1.0f);
+        if (laneIndex == 3)
+            return baseDirty || (getLayerDuck() > 0.005f) || (std::abs(getLayerDuckRelMs() - 80.0f) > 1.0f);
+        return baseDirty;
     }
+
+    float getTonalDuck() const noexcept      { return cachedTonalDuck    ? cachedTonalDuck->load(std::memory_order_relaxed) : 0.0f; }
+    float getTonalDuckRelMs() const noexcept { return cachedTonalDuckRel ? cachedTonalDuckRel->load(std::memory_order_relaxed) : 80.0f; }
+    float getLayerDuck() const noexcept      { return cachedLayerDuck    ? cachedLayerDuck->load(std::memory_order_relaxed) : 0.0f; }
+    float getLayerDuckRelMs() const noexcept { return cachedLayerDuckRel ? cachedLayerDuckRel->load(std::memory_order_relaxed) : 80.0f; }
+
+    // Phase 3: PitchAnalyzer (AUTO Root Note & LAYER MATCH)
+    int detectSamplerRootNote() const;
+    bool matchLayerPitchToReference(float& outShiftSt, juce::String& outSummary);
+
+    // Phase 3: MUTATE (未ロックレーン同時ランダム化 + Undo)
+    bool hasMutateUndo() const noexcept { return mutateUndoSnapshot.valid; }
+    bool performMutate(juce::AudioFormatManager& fm, bool randPitch, bool randOffset, bool randFilter, bool randPanWidth);
+    bool undoLastMutate();
 
     // --- プラグイン内プリセット保存 / 読込 (軽量参照 & 音声同梱ポータブル選択式) ---
     bool savePresetToFile(const juce::File& file, bool embedAudio);
@@ -421,6 +442,7 @@ private:
         juce::AudioBuffer<float> customLayerBuf;
     };
     ABSnapshot abSnapshots[2];
+    ABSnapshot mutateUndoSnapshot;
     int activeABSlot = 0;
     juce::File currentPresetFile;
 
@@ -585,6 +607,11 @@ private:
     };
     LaneMixParamPtrs cachedMix[3] {}; // 0=trans, 1=tonal, 2=layer
     LaneMixProcessor laneMixProcessors[3];
+    AutoDuckFollower autoDuckFollower;
+    std::atomic<float>* cachedTonalDuck    = nullptr;
+    std::atomic<float>* cachedTonalDuckRel = nullptr;
+    std::atomic<float>* cachedLayerDuck    = nullptr;
+    std::atomic<float>* cachedLayerDuckRel = nullptr;
     std::atomic<bool> pendingReverseRefresh { false };
     std::atomic<float>* cachedSamplerMode     = nullptr;
     std::atomic<float>* cachedSamplerPolyMode = nullptr;

@@ -102,6 +102,8 @@ AnatomyAudioProcessor::AnatomyAudioProcessor()
         for (const char* suf : { "Pan", "Width", "Hpf", "Lpf", "PhaseInv" })
             apvts.addParameterListener(pre + suf, this);
     }
+    for (const char* pid : { "tonalDuck", "tonalDuckRel", "layerDuck", "layerDuckRel" })
+        apvts.addParameterListener(pid, this);
 
     synchronizePoolParameters();
 
@@ -169,6 +171,8 @@ AnatomyAudioProcessor::~AnatomyAudioProcessor()
         for (const char* suf : { "Pan", "Width", "Hpf", "Lpf", "PhaseInv" })
             apvts.removeParameterListener(pre + suf, this);
     }
+    for (const char* pid : { "tonalDuck", "tonalDuckRel", "layerDuck", "layerDuckRel" })
+        apvts.removeParameterListener(pid, this);
 
     // 3. メモリ解放
     for (auto* oldData : garbageBin) if (oldData != nullptr) delete oldData;
@@ -277,6 +281,20 @@ juce::AudioProcessorValueTreeState::ParameterLayout AnatomyAudioProcessor::creat
         params.push_back(std::make_unique<juce::AudioParameterBool>(
             juce::ParameterID{ pre + "PhaseInv", 1 }, lbl + " Phase Invert", false));
     }
+
+    // Phase 3: Transient トリガー Auto-Duck (個別 Amount & Release ノブ, 既定 0%=完全バイパス)
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "tonalDuck", 1 }, "Tonal Duck Amount",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "tonalDuckRel", 1 }, "Tonal Duck Release (ms)",
+        juce::NormalisableRange<float>(10.0f, 300.0f, 1.0f, 0.5f), 80.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "layerDuck", 1 }, "Layer Duck Amount",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "layerDuckRel", 1 }, "Layer Duck Release (ms)",
+        juce::NormalisableRange<float>(10.0f, 300.0f, 1.0f, 0.5f), 80.0f));
 
     // Tonal の再生開始位置を前後にずらす（負=前、正=後ろ）
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
@@ -428,6 +446,7 @@ void AnatomyAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
 
     for (int i = 0; i < 3; ++i)
         laneMixProcessors[i].prepare(sampleRate, safetyBufferSize);
+    autoDuckFollower.prepare(sampleRate);
 
     // サンプラーモード (Mono / Poly 12音 + Stretch + ADSR) の RT 安全事前確保
     samplerDryBuf.setSize(2, safetyBufferSize, false, false, true);
@@ -741,6 +760,10 @@ void AnatomyAudioProcessor::initParamCache()
         cachedMix[i].reverse  = apvts.getRawParameterValue(mixPre[i] + "Reverse");
         cachedMix[i].phaseInv = apvts.getRawParameterValue(mixPre[i] + "PhaseInv");
     }
+    cachedTonalDuck    = apvts.getRawParameterValue("tonalDuck");
+    cachedTonalDuckRel = apvts.getRawParameterValue("tonalDuckRel");
+    cachedLayerDuck    = apvts.getRawParameterValue("layerDuck");
+    cachedLayerDuckRel = apvts.getRawParameterValue("layerDuckRel");
     cachedSamplerMode     = apvts.getRawParameterValue("samplerMode");
     cachedSamplerPolyMode = apvts.getRawParameterValue("samplerPolyMode");
     cachedSamplerRootNote = apvts.getRawParameterValue("samplerRootNote");
@@ -1294,6 +1317,8 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         laneMixProcessors[0].processInPlace(transientBlockBuffer, getLaneMixParams(1));
         laneMixProcessors[1].processInPlace(tonalBlockBuffer,     getLaneMixParams(2));
         laneMixProcessors[2].processInPlace(layerBlockBuffer,     getLaneMixParams(3));
+        autoDuckFollower.applySidechain(transientBlockBuffer, tonalBlockBuffer, layerBlockBuffer,
+            getTonalDuck(), getTonalDuckRelMs(), getLayerDuck(), getLayerDuckRelMs());
 
         smoothedTransGain.setTargetValue(tgMix);
         smoothedTonalGain.setTargetValue(ngMix);
@@ -1597,6 +1622,8 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     laneMixProcessors[0].processInPlace(transientBlockBuffer, getLaneMixParams(1));
     laneMixProcessors[1].processInPlace(tonalBlockBuffer,     getLaneMixParams(2));
     laneMixProcessors[2].processInPlace(layerBlockBuffer,     getLaneMixParams(3));
+    autoDuckFollower.applySidechain(transientBlockBuffer, tonalBlockBuffer, layerBlockBuffer,
+        getTonalDuck(), getTonalDuckRelMs(), getLayerDuck(), getLayerDuckRelMs());
 
     // ⑥ SmoothedValue によるジッパーノイズ防止 (SOLO 優先・通常時 MUTE 反映)
     {
@@ -3493,6 +3520,17 @@ void OfflineMixRenderer::executeRender()
         }
     }
 
+    // Phase 3: Transient トリガー Auto-Duck をオフライン波形にも反映 (pre-fader 基準に揃えて RT と一致)
+    {
+        const float scScale = (transGain > 0.001f) ? (1.0f / transGain) : 0.0f;
+        AutoDuckFollower offDuck;
+        offDuck.prepare(sr > 0.0 ? sr : 44100.0);
+        offDuck.applySidechain(outTransRendered, outTonalRendered, outLayerRendered,
+            processor.getTonalDuck(), processor.getTonalDuckRelMs(),
+            processor.getLayerDuck(), processor.getLayerDuckRelMs(),
+            scScale);
+    }
+
     const bool playTransOff = (soloMode == 0) ? !processor.isLaneMuted(1) : (soloMode == 1);
     const bool playTonalOff = (soloMode == 0) ? !processor.isLaneMuted(2) : (soloMode == 2);
     const bool playLayerOff = (soloMode == 0) ? !processor.isLaneMuted(3) : (soloMode == 3);
@@ -4623,6 +4661,189 @@ bool AnatomyAudioProcessor::loadPresetFromFile(const juce::File& file, juce::Aud
     updateActiveSampleData();
     offlineMixRenderer.triggerRender();
     currentPresetFile = file;
+    return true;
+}
+
+int AnatomyAudioProcessor::detectSamplerRootNote() const
+{
+    juce::AudioBuffer<float> buf;
+    double sr = 44100.0;
+    juce::String fName;
+    {
+        const juce::ScopedLock sl(lock);
+        if (rawInputBuffer.getNumSamples() >= 128)
+        {
+            buf.makeCopyOf(rawInputBuffer);
+            sr = fileSampleRate;
+            fName = lastLoadedFiles[0].getFileName();
+        }
+        else if (customTonalBuffer.getNumSamples() >= 128)
+        {
+            buf.makeCopyOf(customTonalBuffer);
+            sr = customTonalSampleRate;
+            fName = lastLoadedFiles[2].getFileName();
+        }
+        else if (tonalBufferUI.getNumSamples() >= 128)
+        {
+            buf.makeCopyOf(tonalBufferUI);
+            sr = fileSampleRate;
+            fName = lastLoadedFiles[0].getFileName();
+        }
+    }
+    if (buf.getNumSamples() < 128) return -1;
+    const auto res = PitchAnalyzer::analyzeOmni(buf, sr, fName);
+    return res.rootNote;
+}
+
+bool AnatomyAudioProcessor::matchLayerPitchToReference(float& outShiftSt, juce::String& outSummary)
+{
+    outShiftSt = 0.0f;
+    outSummary.clear();
+
+    juce::AudioBuffer<float> layerBuf, refBuf;
+    double lSr = 44100.0, rSr = 44100.0;
+    juce::String lName, rName;
+    {
+        const juce::ScopedLock sl(lock);
+        if (customLayerBuffer.getNumSamples() < 128)
+        {
+            outSummary = "Load a Layer sample first";
+            return false;
+        }
+        layerBuf.makeCopyOf(customLayerBuffer);
+        lSr = customLayerSampleRate;
+        lName = lastLoadedFiles[3].getFileName();
+
+        if (customTonalBuffer.getNumSamples() >= 128)
+        {
+            refBuf.makeCopyOf(customTonalBuffer);
+            rSr = customTonalSampleRate;
+            rName = lastLoadedFiles[2].getFileName();
+        }
+        else if (tonalBufferUI.getNumSamples() >= 128)
+        {
+            refBuf.makeCopyOf(tonalBufferUI);
+            rSr = fileSampleRate;
+            rName = lastLoadedFiles[0].getFileName();
+        }
+        else if (rawInputBuffer.getNumSamples() >= 128)
+        {
+            refBuf.makeCopyOf(rawInputBuffer);
+            rSr = fileSampleRate;
+            rName = lastLoadedFiles[0].getFileName();
+        }
+    }
+
+    if (refBuf.getNumSamples() < 128)
+    {
+        outSummary = "Load a Tonal or FullMix reference";
+        return false;
+    }
+
+    const auto srcRes = PitchAnalyzer::analyzeOmni(layerBuf, lSr, lName);
+    const auto refRes = PitchAnalyzer::analyzeOmni(refBuf, rSr, rName);
+    if (srcRes.rootNote < 0 || refRes.rootNote < 0)
+    {
+        outSummary = "Pitch uncertain (try tonal sound)";
+        return false;
+    }
+
+    outShiftSt = PitchAnalyzer::computeShortestSemitoneShift(srcRes.rootNote, refRes.rootNote, srcRes.centsOffset, refRes.centsOffset);
+    if (auto* p = apvts.getParameter("layerPitch"))
+        p->setValueNotifyingHost(p->convertTo0to1(outShiftSt));
+
+    outSummary = "Matched " + srcRes.detectedKeyStr + " -> " + refRes.detectedKeyStr
+               + " (" + (outShiftSt >= 0.0f ? "+" : "") + juce::String(outShiftSt, 1) + " st)";
+    return true;
+}
+
+bool AnatomyAudioProcessor::performMutate(juce::AudioFormatManager& fm,
+                                          bool randPitch, bool randOffset, bool randFilter, bool randPanWidth)
+{
+    // Undo スナップショットを先に完全保存 (音源バッファ含む)
+    captureABSnapshot(mutateUndoSnapshot);
+
+    auto& rng = juce::Random::getSystemRandom();
+    bool changed = false;
+
+    const juce::String mixPre[3]   = { "trans", "tonal", "layer" };
+    const juce::String pitchIds[3] = { "transPitch", "tonalPitch", "layerPitch" };
+
+    for (int l = 1; l <= 3; ++l)
+    {
+        if (isLaneLocked(l)) continue;
+
+        auto picked = getRandomAudioFile(l);
+        if (picked.existsAsFile())
+        {
+            juce::AudioBuffer<float> wb;
+            double wsr = 44100.0;
+            if (loadCustomSampleFileFromUI(l, picked, fm, wb, wsr))
+                changed = true;
+        }
+
+        const int idx = l - 1;
+        if (randPitch)
+        {
+            if (auto* p = apvts.getParameter(pitchIds[idx]))
+            {
+                const float st = (rng.nextFloat() * 2.0f - 1.0f) * 4.0f;
+                p->setValueNotifyingHost(p->convertTo0to1(st));
+                changed = true;
+            }
+        }
+        if (randOffset)
+        {
+            if (l == 2)
+            {
+                if (auto* p = apvts.getParameter("tonalDelay"))
+                {
+                    p->setValueNotifyingHost(p->convertTo0to1(rng.nextFloat() * 120.0f - 40.0f));
+                    changed = true;
+                }
+            }
+            else if (l == 3)
+            {
+                if (auto* p = apvts.getParameter("layerOffset"))
+                {
+                    p->setValueNotifyingHost(p->convertTo0to1(rng.nextFloat() * 60.0f));
+                    changed = true;
+                }
+            }
+        }
+        if (randFilter)
+        {
+            if (auto* hp = apvts.getParameter(mixPre[idx] + "Hpf"))
+                hp->setValueNotifyingHost(hp->convertTo0to1(rng.nextBool() ? (40.0f + rng.nextFloat() * 220.0f) : 20.0f));
+            if (auto* lp = apvts.getParameter(mixPre[idx] + "Lpf"))
+                lp->setValueNotifyingHost(lp->convertTo0to1(rng.nextBool() ? (2500.0f + rng.nextFloat() * 14000.0f) : 20000.0f));
+            changed = true;
+        }
+        if (randPanWidth)
+        {
+            if (auto* pn = apvts.getParameter(mixPre[idx] + "Pan"))
+                pn->setValueNotifyingHost(pn->convertTo0to1((rng.nextFloat() * 2.0f - 1.0f) * 0.45f));
+            if (auto* wd = apvts.getParameter(mixPre[idx] + "Width"))
+                wd->setValueNotifyingHost(wd->convertTo0to1(0.6f + rng.nextFloat() * 0.9f));
+            changed = true;
+        }
+    }
+
+    if (changed)
+    {
+        separationGeneration.fetch_add(1, std::memory_order_release);
+        fxLayoutRevision.fetch_add(1, std::memory_order_release);
+        updateActiveSampleData();
+        offlineMixRenderer.triggerRender();
+    }
+    return changed;
+}
+
+bool AnatomyAudioProcessor::undoLastMutate()
+{
+    if (!mutateUndoSnapshot.valid) return false;
+    applyABSnapshot(mutateUndoSnapshot);
+    mutateUndoSnapshot.valid = false;
     return true;
 }
 

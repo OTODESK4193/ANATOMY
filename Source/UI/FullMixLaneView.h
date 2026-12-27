@@ -48,9 +48,20 @@ public:
             waveform.setSnapEnabled(snapToggle.getToggleState());
         };
         addAndMakeVisible(snapToggle);
+
+        mutateBtn.setTooltip("MUTATE: Roll all unlocked lanes randomly (Right-click for options & Undo)");
+        mutateBtn.onClick = [this] { if (onMutateRequested) onMutateRequested(); };
+        mutateMenuListener = std::make_unique<MutateRightClickListener>([this] { showMutateMenu(); });
+        mutateBtn.addMouseListener(mutateMenuListener.get(), false);
+        addAndMakeVisible(mutateBtn);
+        updateThemeColors();
     }
 
-    ~FullMixLaneView() override = default;
+    ~FullMixLaneView() override
+    {
+        mutateBtn.removeMouseListener(mutateMenuListener.get());
+        mutateMenuListener.reset();
+    }
 
     void setWaveBuffer(const juce::AudioBuffer<float>& buf) { waveform.setBuffer(buf); }
     void setWaveRatioData(const std::vector<float>& ratios) { waveform.setRatioData(ratios); }
@@ -58,7 +69,14 @@ public:
     void setWaveFade(float inMs, float outMs, float inTen, float outTen) { waveform.setFade(inMs, outMs, inTen, outTen); }
     void setPlayheadMs(float ms) noexcept { waveform.setPlayheadMs(ms); }
     void invalidateWaveformCache() noexcept { waveform.invalidateCache(); }
-    void updateThemeColors() { waveform.invalidateCache(); repaint(); }
+    void updateThemeColors()
+    {
+        const juce::Colour bgCol = AnatomyColors::accentFull;
+        mutateBtn.setColour(juce::TextButton::buttonColourId, bgCol.withAlpha(AnatomyColors::isLight ? 0.20f : 0.26f));
+        mutateBtn.setColour(juce::TextButton::textColourOffId, AnatomyColors::emphasisColour(bgCol, 0.16f));
+        waveform.invalidateCache();
+        repaint();
+    }
     void setSnapEnabled(bool on) { snapToggle.setToggleState(on, juce::dontSendNotification); waveform.setSnapEnabled(on); }
     bool isSnapEnabled() const noexcept { return snapToggle.getToggleState(); }
 
@@ -89,8 +107,8 @@ public:
         // CH.01 FULLMIX タグ
         AnatomyDraw::drawChannelTag(g, 10, 5, "CH.01", "FULLMIX", AnatomyColors::accentFull, isSelected);
 
-        // 3色凡例マイクロインジケータ (幅に余裕がある時)
-        if (getWidth() >= 470 && !beforeToggle.getToggleState())
+        // 3色凡例マイクロインジケータ (幅に余裕がある時のみ)
+        if (getWidth() >= 515 && !beforeToggle.getToggleState())
         {
             auto drawDot = [&](int lx, juce::Colour col, const juce::String& lbl) {
                 g.setColour(col);
@@ -124,6 +142,7 @@ public:
         bx -= 54; snapToggle.setBounds(bx, 5, 54, 21);
         bx -= (3 + 66); beforeToggle.setBounds(bx, 5, 66, 21);
         bx -= (9 + 64); exportBtn.setBounds(bx, 5, 64, 21);
+        bx -= (6 + 60); mutateBtn.setBounds(bx, 5, 60, 21);
 
         waveform.setBounds(10, 35, getWidth() - 20, getHeight() - 43);
     }
@@ -149,14 +168,57 @@ public:
     std::function<void()> onSelectLane;
     std::function<void()> onExpandRequested;
     std::function<void()> onBeforeChanged;
+    std::function<void()> onMutateRequested;
+    std::function<void()> onMutateUndoRequested;
     std::function<void(const juce::File&)> onFileDropped;
+
+    bool mutateIncludePitch    = true;
+    bool mutateIncludeOffset   = true;
+    bool mutateIncludeFilter   = false;
+    bool mutateIncludePanWidth = false;
 
     WaveformComponent waveform;
 
 private:
+    class MutateRightClickListener final : public juce::MouseListener
+    {
+    public:
+        explicit MutateRightClickListener(std::function<void()> cb) : callback(std::move(cb)) {}
+        void mouseDown(const juce::MouseEvent& e) override
+        {
+            if (e.mods.isRightButtonDown() && callback) callback();
+        }
+        std::function<void()> callback;
+    };
+
+    void showMutateMenu()
+    {
+        juce::PopupMenu menu;
+        menu.addSectionHeader("MUTATE OPTIONS");
+        menu.addItem(1, "Undo Last Mutate", processor.hasMutateUndo());
+        menu.addSeparator();
+        menu.addItem(2, "Include Pitch (+/-4 st)", true, mutateIncludePitch);
+        menu.addItem(3, "Include Offset",          true, mutateIncludeOffset);
+        menu.addItem(4, "Include Filter (HPF/LPF)",true, mutateIncludeFilter);
+        menu.addItem(5, "Include Pan / Width",     true, mutateIncludePanWidth);
+
+        juce::Component::SafePointer<FullMixLaneView> safeThis(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&mutateBtn),
+            [safeThis](int res) {
+                if (safeThis == nullptr || res == 0) return;
+                if (res == 1 && safeThis->onMutateUndoRequested) safeThis->onMutateUndoRequested();
+                else if (res == 2) safeThis->mutateIncludePitch    = !safeThis->mutateIncludePitch;
+                else if (res == 3) safeThis->mutateIncludeOffset   = !safeThis->mutateIncludeOffset;
+                else if (res == 4) safeThis->mutateIncludeFilter   = !safeThis->mutateIncludeFilter;
+                else if (res == 5) safeThis->mutateIncludePanWidth = !safeThis->mutateIncludePanWidth;
+            });
+    }
+
     AnatomyAudioProcessor& processor;
     juce::AudioFormatManager formatManager;
 
+    juce::TextButton mutateBtn{ "MUTATE" };
+    std::unique_ptr<juce::MouseListener> mutateMenuListener;
     DragExportButton exportBtn{ "EXPORT", [] { return AnatomyColors::accentFull; } };
     GlowToggle beforeToggle{ "BEFORE", [] { return AnatomyColors::accentFull; }, GlowToggle::IconKind::BypassAB };
     GlowToggle snapToggle{ "SNAP", [] { return AnatomyColors::mint; }, GlowToggle::IconKind::ZeroCross };

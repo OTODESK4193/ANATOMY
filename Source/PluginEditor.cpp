@@ -194,6 +194,37 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
     fullMixLane.onBeforeChanged = [this] { repaint(); };
     fullMixLane.onExpandRequested = [this] { openExpandedWaveform(0); };
     fullMixLane.onFileDropped = [this](const juce::File& file) { loadAudioFile(file); };
+    fullMixLane.onMutateRequested = [this] {
+        if (audioProcessor.performMutate(formatManager,
+                fullMixLane.mutateIncludePitch,
+                fullMixLane.mutateIncludeOffset,
+                fullMixLane.mutateIncludeFilter,
+                fullMixLane.mutateIncludePanWidth))
+        {
+            lastFxLayoutRevision = audioProcessor.getFxLayoutRevision();
+            transientLane.refreshCustomSampleLabel();
+            tonalLane.refreshCustomSampleLabel();
+            layerLane.refreshCustomSampleLabel();
+            transientLane.requestAutoFit();
+            expandedWaveform.closeOverlay();
+            repaint();
+        }
+    };
+    fullMixLane.onMutateUndoRequested = [this] {
+        if (audioProcessor.undoLastMutate())
+        {
+            lastFxLayoutRevision = audioProcessor.getFxLayoutRevision();
+            fxRackView.syncFromProcessorLayout();
+            updateSoloButtonStates();
+            transientLane.refreshCustomSampleLabel();
+            tonalLane.refreshCustomSampleLabel();
+            layerLane.refreshCustomSampleLabel();
+            transientLane.requestAutoFit();
+            separationBar.syncFromProcessor(true);
+            expandedWaveform.closeOverlay();
+            repaint();
+        }
+    };
     addAndMakeVisible(fullMixLane);
 
     layerLane.onSelectLane = [this] {

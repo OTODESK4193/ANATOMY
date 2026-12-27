@@ -158,6 +158,22 @@ public:
         attachLpf   = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "tonalLpf", knobLpf);
         AnatomyMixUi::applyMixKnobFormatters(knobPan, knobWidth, knobHpf, knobLpf);
 
+        // Phase 3: Transient トリガー Auto-Duck (個別 Release)
+        setupKnob(knobDuck,    lblDuck,    "DUCK",  AnatomyColors::accentTonal, "tonalDuck");
+        setupKnob(knobDuckRel, lblDuckRel, "D.REL", AnatomyColors::accentTonal, "tonalDuckRel");
+        for (auto* k : { &knobPan, &knobWidth, &knobHpf, &knobLpf, &knobDuck, &knobDuckRel })
+            k->setTextBoxStyle(juce::Slider::TextBoxBelow, false, 48, 12);
+        attachDuck    = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "tonalDuck", knobDuck);
+        attachDuckRel = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "tonalDuckRel", knobDuckRel);
+        knobDuck.textFromValueFunction = [](double v) -> juce::String {
+            return (v <= 0.005) ? "OFF" : (juce::String(juce::roundToInt(v * 100.0)) + "%");
+        };
+        knobDuckRel.textFromValueFunction = [](double v) -> juce::String {
+            return juce::String(juce::roundToInt(v)) + "ms";
+        };
+        knobDuck.updateText();
+        knobDuckRel.updateText();
+
         addAndMakeVisible(revBtn);
         addAndMakeVisible(phaseBtn);
         attachRev   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processor.apvts, "tonalReverse", revBtn);
@@ -186,12 +202,12 @@ public:
         styleBtn(browseBtn, AnatomyColors::accentTonal);
         styleBtn(dirBtn,    AnatomyColors::accentTonal);
         styleBtn(resetBtn,  AnatomyColors::textDim);
-        for (auto* k : { &knobTonalDelay, &knobRelease, &knobPitch, &knobGain, &knobPan, &knobWidth, &knobHpf, &knobLpf })
+        for (auto* k : { &knobTonalDelay, &knobRelease, &knobPitch, &knobGain, &knobPan, &knobWidth, &knobHpf, &knobLpf, &knobDuck, &knobDuckRel })
         {
             k->setColour(juce::Slider::rotarySliderFillColourId, AnatomyColors::accentTonal);
             k->setColour(juce::Slider::textBoxTextColourId, AnatomyColors::text);
         }
-        for (auto* l : { &lblTonalDelay, &lblRelease, &lblPitch, &lblGain, &lblPan, &lblWidth, &lblHpf, &lblLpf })
+        for (auto* l : { &lblTonalDelay, &lblRelease, &lblPitch, &lblGain, &lblPan, &lblWidth, &lblHpf, &lblLpf, &lblDuck, &lblDuckRel })
             l->setColour(juce::Label::textColourId, AnatomyColors::accentTonal.withAlpha(0.92f));
         subTabs.repaint();
         revBtn.repaint();
@@ -315,20 +331,23 @@ public:
         }
         else
         {
-            const int utilW = 46;
-            const int knobBayW = totalW - utilW - 6;
-            const int kw = knobBayW / 4;
+            const int utilW = 42;
+            const int knobBayW = totalW - utilW - 4;
+            const int kw = knobBayW / 6;
+            const int mkSize = std::min(knobSize, std::max(44, kw - 4));
             auto placeMix = [&](ValueKnob& k, juce::Label& l, int idx) {
                 const int x = 10 + idx * kw;
                 l.setBounds(x, knobY, kw, lblH);
-                k.setBounds(x + (kw - knobSize) / 2, knobY + lblH + 1, knobSize, knobSize);
+                k.setBounds(x + (kw - mkSize) / 2, knobY + lblH + 1 + (knobSize - mkSize) / 2, mkSize, mkSize);
             };
-            placeMix(knobPan,   lblPan,   0);
-            placeMix(knobWidth, lblWidth, 1);
-            placeMix(knobHpf,   lblHpf,   2);
-            placeMix(knobLpf,   lblLpf,   3);
+            placeMix(knobPan,     lblPan,     0);
+            placeMix(knobWidth,   lblWidth,   1);
+            placeMix(knobHpf,     lblHpf,     2);
+            placeMix(knobLpf,     lblLpf,     3);
+            placeMix(knobDuck,    lblDuck,    4);
+            placeMix(knobDuckRel, lblDuckRel, 5);
 
-            const int ux = 10 + knobBayW + 4;
+            const int ux = 10 + knobBayW + 2;
             revBtn.setBounds(ux, knobY + 14, utilW, 21);
             phaseBtn.setBounds(ux, knobY + 39, utilW, 21);
         }
@@ -481,9 +500,11 @@ private:
 
         knobPan.setVisible(!isMain);   lblPan.setVisible(!isMain);
         knobWidth.setVisible(!isMain); lblWidth.setVisible(!isMain);
-        knobHpf.setVisible(!isMain);   lblHpf.setVisible(!isMain);
-        knobLpf.setVisible(!isMain);   lblLpf.setVisible(!isMain);
-        revBtn.setVisible(!isMain);    phaseBtn.setVisible(!isMain);
+        knobHpf.setVisible(!isMain);     lblHpf.setVisible(!isMain);
+        knobLpf.setVisible(!isMain);     lblLpf.setVisible(!isMain);
+        knobDuck.setVisible(!isMain);    lblDuck.setVisible(!isMain);
+        knobDuckRel.setVisible(!isMain); lblDuckRel.setVisible(!isMain);
+        revBtn.setVisible(!isMain);      phaseBtn.setVisible(!isMain);
     }
 
     ValueKnob knobTonalDelay;
@@ -492,7 +513,7 @@ private:
     ValueKnob knobGain;
     PitchModeToggle pitchModeBtn{ [] { return AnatomyColors::accentTonal; } };
 
-    ValueKnob knobPan, knobWidth, knobHpf, knobLpf;
+    ValueKnob knobPan, knobWidth, knobHpf, knobLpf, knobDuck, knobDuckRel;
     CompactModeButton revBtn  { "REV", [] { return AnatomyColors::accentTonal; }, "Reverse Tonal audio buffer" };
     CompactModeButton phaseBtn{ juce::String::fromUTF8("Ø"), [] { return AnatomyColors::accentTonal; }, "Invert Tonal polarity (180 deg)" };
     LaneSubTabBar subTabs{ [] { return AnatomyColors::accentTonal; }, true };
@@ -501,7 +522,7 @@ private:
     juce::Label lblRelease;
     juce::Label lblPitch;
     juce::Label lblGain;
-    juce::Label lblPan, lblWidth, lblHpf, lblLpf;
+    juce::Label lblPan, lblWidth, lblHpf, lblLpf, lblDuck, lblDuckRel;
 
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachTonalDelay;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachRelease;
@@ -509,7 +530,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachGain;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachPitchMode;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachMute;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachPan, attachWidth, attachHpf, attachLpf;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachPan, attachWidth, attachHpf, attachLpf, attachDuck, attachDuckRel;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachRev, attachPhase;
 
     std::unique_ptr<juce::FileChooser> fileChooser;

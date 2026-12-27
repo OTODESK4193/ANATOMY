@@ -180,6 +180,25 @@ public:
         knobSus.updateText();
         knobCurve.updateText();
 
+        btnAutoRoot.setButtonText("AUTO");
+        btnAutoRoot.setTooltip("Auto-detect root MIDI note via YIN pitch analysis / filename");
+        btnAutoRoot.onClick = [this]
+        {
+            const int detected = processor.detectSamplerRootNote();
+            if (detected >= 0)
+            {
+                if (auto* p = processor.apvts.getParameter("samplerRootNote"))
+                    p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(detected)));
+                btnAutoRoot.setTooltip("Detected Root: " + juce::MidiMessage::getMidiNoteName(detected, true, true, 4));
+                knobRoot.updateText();
+            }
+            else
+            {
+                btnAutoRoot.setTooltip("Could not detect clear pitch (load tonal sample)");
+            }
+        };
+        addChildComponent(btnAutoRoot);
+
         syncFromProcessor(true);
     }
 
@@ -251,6 +270,7 @@ public:
         btnSamplerStretch.setVisible(isSampler);
         btnSamplerMono.setVisible(isSampler);
         btnSamplerPoly.setVisible(isSampler);
+        btnAutoRoot.setVisible(isSampler);
         for (auto* k : { &knobRoot, &knobAtk, &knobDec, &knobSus, &knobRel, &knobCurve }) k->setVisible(isSampler);
         for (auto* l : { &lblRoot, &lblAtk, &lblDec, &lblSus, &lblRel, &lblCurve }) l->setVisible(isSampler);
 
@@ -305,6 +325,9 @@ public:
         applyKnobColor(knobSus,   lblSus,   nullptr, AnatomyColors::peach);
         applyKnobColor(knobRel,   lblRel,   nullptr, AnatomyColors::accentTonal);
         applyKnobColor(knobCurve, lblCurve, nullptr, AnatomyColors::rose);
+
+        btnAutoRoot.setColour(juce::TextButton::buttonColourId, AnatomyColors::sage.withAlpha(light ? 0.18f : 0.24f));
+        btnAutoRoot.setColour(juce::TextButton::textColourOffId, AnatomyColors::emphasisColour(AnatomyColors::sage, 0.14f));
         repaint();
     }
 
@@ -482,7 +505,15 @@ public:
         for (int i = 0; i < numSampKnobs; ++i)
         {
             const int sx = areaX + i * slotW;
-            sLbls[i]->setBounds(sx, 3, slotW, 11);
+            if (i == 0)
+            {
+                lblRoot.setBounds(sx, 3, slotW - 30, 11);
+                btnAutoRoot.setBounds(sx + slotW - 30, 2, 29, 13);
+            }
+            else
+            {
+                sLbls[i]->setBounds(sx, 3, slotW, 11);
+            }
             sKnobs[i]->setBounds(sx + (slotW - 64) / 2, 13, 64, 54);
         }
 
@@ -597,6 +628,7 @@ private:
     juce::TextButton btnSamplerStretch;
     juce::TextButton btnSamplerMono;
     juce::TextButton btnSamplerPoly;
+    juce::TextButton btnAutoRoot;
 
     ValueKnob knobClickHold, knobSustainFade;
     juce::Label lblClickHold, subClickHold;
