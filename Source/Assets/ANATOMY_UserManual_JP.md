@@ -3,7 +3,7 @@
 **バージョン 2.0.0** ｜ 対象 DAW: Ableton Live 11 / 12 ｜ フォーマット: VST3 / Standalone (Windows 64-bit)
 
 <p align="center">
-  <img src="Screenshot.jpg" alt="ANATOMY V2.0.0 — HYBRID 4D & Limiter (Ableton Light)" width="800">
+  <img src="Screenshot_V2.jpg" alt="ANATOMY V2.0.0 — HYBRID 4D & Limiter (Ableton Light)" width="800">
 </p>
 <p align="center">
   <img src="Screenshot_Sampler.jpg" alt="ANATOMY V2.0.0 — SAMPLER P&L Loop & AP_Filter" width="395">

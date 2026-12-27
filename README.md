@@ -70,7 +70,7 @@ Major release consolidating all V1.3.x architectural upgrades and the full 5-pha
 ---
 
 <p align="center">
-  <img src="Source/Assets/Screenshot.jpg" alt="ANATOMY V2.0.0 — Hybrid 4D & Limiter (Ableton Light)" width="820"><br>
+  <img src="Source/Assets/Screenshot_V2.jpg" alt="ANATOMY V2.0.0 — Hybrid 4D & Limiter (Ableton Light)" width="820"><br>
   <sub><b>HYBRID 4D Separation &amp; Default S06 Limiter (Ableton Light)</b></sub>
 </p>
 
