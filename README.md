@@ -69,7 +69,17 @@ Major release consolidating all V1.3.x architectural upgrades and the full 5-pha
 
 ---
 
-<img src="Source/Assets/Screenshot.jpg" width="600">
+<p align="center">
+  <img src="Source/Assets/Screenshot.jpg" alt="ANATOMY V2.0.0 — Hybrid 4D & Limiter (Ableton Light)" width="820"><br>
+  <sub><b>HYBRID 4D Separation &amp; Default S06 Limiter (Ableton Light)</b></sub>
+</p>
+
+<p align="center">
+  <img src="Source/Assets/Screenshot_Sampler.jpg" alt="ANATOMY V2.0.0 — Sampler P&L Loop & AP_Filter" width="405">
+  &nbsp;
+  <img src="Source/Assets/Screenshot_Mix.jpg" alt="ANATOMY V2.0.0 — Per-Lane MIX, Auto-Duck & OTTx2" width="405"><br>
+  <sub><b>Left:</b> SAMPLER Mode (P&amp;L Crossfade Loop + AP_Filter 32-Stage Group Delay) &nbsp;|&nbsp; <b>Right:</b> Per-Lane MIX, Auto-Duck &amp; OTT×2</sub>
+</p>
 
 ## Overview
 
