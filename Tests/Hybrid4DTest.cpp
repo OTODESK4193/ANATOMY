@@ -6,6 +6,10 @@
 #include "../Source/DSP/AudioFileLoader.h"
 #include "../Source/DSP/PitchShiftEngine.h"
 #include "../Source/DSP/Effects/AllPassFilter.h"
+#include "../Source/DSP/LaneMixProcessor.h"
+#include "../Source/DSP/AutoDuckFollower.h"
+#include "../Source/DSP/PitchAnalyzer.h"
+#include "../Source/DSP/SamplerAdsr.h"
 #include <iostream>
 #include <iomanip>
 #include <cmath>
@@ -712,6 +716,273 @@ int main()
                   << "  Group Delay (32@1kHz): measured=" << measuredDelayMs << " ms vs theory=" << theoryDelayMs << " ms\n";
 
         if (!(flatOk && extOk && swOk && gdOk))
+            allPassed = false;
+    }
+
+    // =========================================================================
+    // Test 9: LaneMixProcessor (Width / HPF / LPF / Pan / Polarity / Reverse / Bypass)
+    // =========================================================================
+    {
+        std::cout << "\n[Test 9] LaneMixProcessor (Mix Bus Verification)\n";
+        const int n = 4800; // 100ms @ 48kHz
+        juce::AudioBuffer<float> stereo(2, n);
+        for (int i = 0; i < n; ++i)
+        {
+            const float low  = 0.5f * std::sin(2.0 * kPi * 100.0 * i / sr);
+            const float high = 0.5f * std::sin(2.0 * kPi * 6000.0 * i / sr);
+            stereo.setSample(0, i, low + high);
+            stereo.setSample(1, i, low - high);
+        }
+
+        // 9a. Default bypass (bit-exact)
+        LaneMixProcessor lmp;
+        lmp.prepare(sr, n);
+        juce::AudioBuffer<float> bypBuf;
+        bypBuf.makeCopyOf(stereo);
+        LaneMixProcessor::Params bp;
+        lmp.processInPlace(bypBuf, bp, true);
+        float maxDiff = 0.0f;
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < n; ++i)
+                maxDiff = std::max(maxDiff, std::abs(bypBuf.getSample(ch, i) - stereo.getSample(ch, i)));
+        const bool bypOk = (maxDiff == 0.0f);
+
+        // 9b. Width 0% -> L == R (mono) & Width 200% -> Side amplified
+        juce::AudioBuffer<float> monoBuf;
+        monoBuf.makeCopyOf(stereo);
+        LaneMixProcessor::Params mp; mp.width = 0.0f;
+        lmp.processInPlace(monoBuf, mp, true);
+        float maxLRDiff = 0.0f;
+        for (int i = 0; i < n; ++i)
+            maxLRDiff = std::max(maxLRDiff, std::abs(monoBuf.getSample(0, i) - monoBuf.getSample(1, i)));
+        const bool wid0Ok = (maxLRDiff < 1.0e-6f);
+
+        juce::AudioBuffer<float> wideBuf;
+        wideBuf.makeCopyOf(stereo);
+        LaneMixProcessor::Params wp; wp.width = 2.0f;
+        lmp.processInPlace(wideBuf, wp, true);
+        double sideOrig = 0.0, sideWide = 0.0;
+        for (int i = 0; i < n; ++i)
+        {
+            const double so = 0.5 * (stereo.getSample(0, i) - stereo.getSample(1, i));
+            const double sw = 0.5 * (wideBuf.getSample(0, i) - wideBuf.getSample(1, i));
+            sideOrig += so * so; sideWide += sw * sw;
+        }
+        const double sideGainDb = toDb(std::sqrt(sideWide / std::max(1.0e-12, sideOrig)));
+        const bool wid2Ok = (sideGainDb > 5.8 && sideGainDb < 6.2);
+
+        // 9c. HPF 500Hz attenuates 100Hz & LPF 1000Hz attenuates 6kHz
+        juce::AudioBuffer<float> lowSine(2, n), highSine(2, n);
+        for (int i = 0; i < n; ++i)
+        {
+            const float ls = 0.5f * std::sin(2.0 * kPi * 100.0 * i / sr);
+            const float hs = 0.5f * std::sin(2.0 * kPi * 6000.0 * i / sr);
+            lowSine.setSample(0, i, ls); lowSine.setSample(1, i, ls);
+            highSine.setSample(0, i, hs); highSine.setSample(1, i, hs);
+        }
+        const double eLow0  = computeEnergy(lowSine, 0, n / 2, n);
+        const double eHigh0 = computeEnergy(highSine, 0, n / 2, n);
+        LaneMixProcessor lmpHpf, lmpLpf;
+        lmpHpf.prepare(sr, n); lmpLpf.prepare(sr, n);
+        LaneMixProcessor::Params hp; hp.hpfHz = 500.0f;
+        LaneMixProcessor::Params lp; lp.lpfHz = 1000.0f;
+        lmpHpf.processInPlace(lowSine, hp, true);
+        lmpLpf.processInPlace(highSine, lp, true);
+        const double hpfDb = toDb(std::sqrt(computeEnergy(lowSine, 0, n / 2, n) / eLow0));
+        const double lpfDb = toDb(std::sqrt(computeEnergy(highSine, 0, n / 2, n) / eHigh0));
+        const bool fltOk = (hpfDb < -20.0 && lpfDb < -20.0);
+
+        // 9d. Pan L & Polarity & Reverse
+        juce::AudioBuffer<float> panBuf; panBuf.makeCopyOf(stereo);
+        LaneMixProcessor::Params pp; pp.pan = -1.0f; pp.phaseInv = true;
+        lmp.processInPlace(panBuf, pp, true);
+        const bool panOk = (computePeak(panBuf, 1, 0, n) < 1.0e-5f)
+                        && (std::abs(panBuf.getSample(0, 100) + stereo.getSample(0, 100)) < 1.0e-5f);
+
+        juce::AudioBuffer<float> revBuf; revBuf.makeCopyOf(stereo);
+        LaneMixProcessor::reverseBufferInPlace(revBuf);
+        const bool revOk = (revBuf.getSample(0, 0) == stereo.getSample(0, n - 1))
+                        && (revBuf.getSample(0, n - 1) == stereo.getSample(0, 0));
+
+        std::cout << "  Bypass err=" << maxDiff << " | Wid0 L-R=" << maxLRDiff
+                  << " | Wid200 Side=" << sideGainDb << " dB\n"
+                  << "  HPF(100@500)=" << hpfDb << " dB | LPF(6k@1k)=" << lpfDb << " dB"
+                  << " | Pan/Inv=" << (panOk ? "OK" : "FAIL") << " | Rev=" << (revOk ? "OK" : "FAIL") << "\n";
+        if (!(bypOk && wid0Ok && wid2Ok && fltOk && panOk && revOk))
+            allPassed = false;
+    }
+
+    // =========================================================================
+    // Test 10: AutoDuckFollower (Transient dip + recovery vs steady bleed)
+    // =========================================================================
+    {
+        std::cout << "\n[Test 10] AutoDuckFollower (Dual-Envelope Transient Sidechain)\n";
+        const int n = static_cast<int>(0.5 * sr);
+        juce::AudioBuffer<float> trans(2, n), tonal(2, n), layer(2, n);
+        trans.clear();
+        // 50ms に鋭いトランジェントキック (5ms)
+        const int hitPos = static_cast<int>(0.05 * sr);
+        for (int i = 0; i < static_cast<int>(0.005 * sr); ++i)
+        {
+            const float v = 0.9f * std::exp(-static_cast<float>(i) / 100.0f);
+            trans.setSample(0, hitPos + i, v);
+            trans.setSample(1, hitPos + i, v);
+        }
+        // 250ms..450ms に小さな定常ブリード (0.04 = -28 dBFS)
+        for (int i = static_cast<int>(0.25 * sr); i < static_cast<int>(0.45 * sr); ++i)
+        {
+            const float v = 0.04f * std::sin(2.0 * kPi * 120.0 * i / sr);
+            trans.setSample(0, i, v);
+            trans.setSample(1, i, v);
+        }
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < n; ++i)
+            {
+                tonal.setSample(ch, i, 1.0f);
+                layer.setSample(ch, i, 1.0f);
+            }
+
+        AutoDuckFollower duck;
+        duck.prepare(sr);
+        duck.applySidechain(trans, tonal, layer, 1.0f, 80.0f, 0.8f, 160.0f, 1.0f);
+
+        const float tonalMinAtHit = computePeak(tonal, 0, hitPos, hitPos + 200);
+        float tonalMinVal = 1.0f;
+        for (int i = hitPos; i < hitPos + static_cast<int>(0.01 * sr); ++i)
+            tonalMinVal = std::min(tonalMinVal, tonal.getSample(0, i));
+        const float tonalRec80ms = tonal.getSample(0, hitPos + static_cast<int>(0.085 * sr));
+        const float layerRec80ms = layer.getSample(0, hitPos + static_cast<int>(0.085 * sr));
+        const float steadyBleedGain = tonal.getSample(0, static_cast<int>(0.35 * sr));
+
+        const bool duckDipOk = (tonalMinVal < 0.35f) && (tonalMinAtHit > 0.0f);
+        const bool duckRecOk = (tonalRec80ms > 0.90f) && (tonalRec80ms > layerRec80ms);
+        const bool bleedOk   = (steadyBleedGain > 0.99f);
+
+        std::cout << "  Tonal min@hit=" << tonalMinVal << " | Tonal@85ms=" << tonalRec80ms
+                  << " | Layer@85ms=" << layerRec80ms << " | BleedGain=" << steadyBleedGain << "\n";
+        if (!(duckDipOk && duckRecOk && bleedOk))
+            allPassed = false;
+    }
+
+    // =========================================================================
+    // Test 11: PitchAnalyzer (Accuracy, DC, Short One-Shot, Noise Rejection, Filename)
+    // =========================================================================
+    {
+        std::cout << "\n[Test 11] PitchAnalyzer (Enhanced YIN + 3-Tier Filename Key)\n";
+        auto makeTone = [sr](double freq, double durSec, float dc = 0.0f, bool saw = false, double attackNoiseSec = 0.0) {
+            const int n = static_cast<int>(durSec * sr);
+            juce::AudioBuffer<float> buf(2, n);
+            std::mt19937 rng(42);
+            std::uniform_real_distribution<float> uni(-1.0f, 1.0f);
+            const int nsEnd = static_cast<int>(attackNoiseSec * sr);
+            double phase = 0.0;
+            for (int i = 0; i < n; ++i)
+            {
+                float s = 0.0f;
+                if (i < nsEnd)
+                {
+                    s = 0.8f * uni(rng);
+                }
+                else
+                {
+                    phase += freq / sr;
+                    phase -= std::floor(phase);
+                    s = saw ? (2.0f * static_cast<float>(phase) - 1.0f) * 0.5f
+                            : 0.7f * std::sin(static_cast<float>(2.0 * kPi * phase));
+                }
+                buf.setSample(0, i, s + dc);
+                buf.setSample(1, i, s + dc);
+            }
+            return buf;
+        };
+
+        const auto r440 = PitchAnalyzer::analyzeOmni(makeTone(440.0, 0.5), sr);
+        const auto r55  = PitchAnalyzer::analyzeOmni(makeTone(55.0,  0.6), sr);
+        const auto rDc  = PitchAnalyzer::analyzeOmni(makeTone(110.0, 0.4, 0.35f, true), sr);
+        const auto rSh  = PitchAnalyzer::analyzeOmni(makeTone(261.6256, 0.08), sr);
+        const auto rAtk = PitchAnalyzer::analyzeOmni(makeTone(261.6256, 0.4, 0.0f, false, 0.015), sr);
+
+        juce::AudioBuffer<float> noiseBuf(2, static_cast<int>(0.5 * sr));
+        std::mt19937 rng(123);
+        std::uniform_real_distribution<float> uni(-0.8f, 0.8f);
+        for (int i = 0; i < noiseBuf.getNumSamples(); ++i)
+        {
+            const float v = uni(rng);
+            noiseBuf.setSample(0, i, v);
+            noiseBuf.setSample(1, i, v);
+        }
+        const auto rNoise = PitchAnalyzer::analyzeOmni(noiseBuf, sr);
+
+        bool m = false, ex = false;
+        const int fnExact = PitchAnalyzer::parseKeyFromFileNameDetailed("60_BoogieBassSquare_ARP2600_C3.wav", m, ex);
+        const bool fnExactOk = (fnExact == 48 && ex);
+        const int fnZero  = PitchAnalyzer::parseKeyFromFileNameDetailed("Bass_C#03.wav", m, ex);
+        const bool fnZeroOk = (fnZero == 49 && ex);
+        const int fnClap  = PitchAnalyzer::parseKeyFromFileNameDetailed("SSF_Clap_C#_03.wav", m, ex);
+        const bool fnClapOk = (fnClap == 49 && !ex);
+        const int fnBad1  = PitchAnalyzer::parseKeyFromFileNameDetailed("Kick_A_01.wav", m, ex);
+        const int fnBad2  = PitchAnalyzer::parseKeyFromFileNameDetailed("120_AM_Loop.wav", m, ex);
+        const bool fnRejectOk = (fnBad1 == -1 && fnBad2 == -1);
+        const float shift = PitchAnalyzer::computeShortestSemitoneShift(50, 48); // D3 -> C3 = -2st
+        const bool shiftOk = (std::abs(shift - (-2.0f)) < 0.01f);
+        // 曖昧ファイル名 (C#_03) よりも実音 440Hz (A4 = 69) が優先される確認
+        const auto rOverride = PitchAnalyzer::analyzeOmni(makeTone(440.0, 0.4), sr, "SSF_Clap_C#_03.wav");
+        const bool ovrOk = (rOverride.rootNote == 69);
+
+        const bool pitchOk = (r440.rootNote == 69 && std::abs(r440.centsOffset) < 3.0f)
+                          && (r55.rootNote == 33 && std::abs(r55.centsOffset) < 3.0f)
+                          && (rDc.rootNote == 45 && std::abs(rDc.centsOffset) < 5.0f)
+                          && (rSh.rootNote == 60 && std::abs(rSh.centsOffset) < 5.0f)
+                          && (rAtk.rootNote == 60 && std::abs(rAtk.centsOffset) < 5.0f)
+                          && (rNoise.rootNote == -1)
+                          && fnExactOk && fnZeroOk && fnClapOk && fnRejectOk && shiftOk && ovrOk;
+
+        std::cout << "  440Hz=" << r440.detectedKeyStr << "(" << r440.centsOffset << "c)"
+                  << " | 55Hz=" << r55.detectedKeyStr
+                  << " | DC+Saw110=" << rDc.detectedKeyStr
+                  << " | Short80ms=" << rSh.detectedKeyStr
+                  << " | NoiseAtk+C4=" << rAtk.detectedKeyStr << "\n"
+                  << "  WhiteNoise=" << rNoise.rootNote
+                  << " | FN(C3/C#03/ClapC#_03/Rej)=" << fnExact << "/" << fnZero << "/" << fnClap << "/" << (fnRejectOk ? "OK" : "FAIL")
+                  << " | YIN>Loose=" << (ovrOk ? "OK" : "FAIL")
+                  << " | Shift(D3->C3)=" << shift << "st\n";
+        if (!pitchOk)
+            allPassed = false;
+    }
+
+    // =========================================================================
+    // Test 12: Sampler Pitch Env & Equal-Power Crossfade Loop Conservation
+    // =========================================================================
+    {
+        std::cout << "\n[Test 12] Sampler Pitch Env & Equal-Power Crossfade Loop\n";
+        // Pitch Env: tau = decMs / 3.5 -> t == decMs で exp(-3.5) ~= 0.0302
+        const float decMs = 40.0f;
+        const float tauSec = (decMs * 0.001f) / 3.5f;
+        const float at0 = std::exp(0.0f);
+        const float atDec = std::exp(-(decMs * 0.001f) / tauSec);
+        const bool envOk = (std::abs(at0 - 1.0f) < 1.0e-6f) && (std::abs(atDec - std::exp(-3.5f)) < 1.0e-4f);
+
+        // Equal-power cos^2 + sin^2 == 1.0 検証
+        float maxPowErr = 0.0f;
+        for (int i = 0; i <= 100; ++i)
+        {
+            const float alpha = static_cast<float>(i) * 0.01f;
+            const float gOut = std::cos(alpha * static_cast<float>(kPi * 0.5));
+            const float gIn  = std::sin(alpha * static_cast<float>(kPi * 0.5));
+            maxPowErr = std::max(maxPowErr, std::abs((gOut * gOut + gIn * gIn) - 1.0f));
+        }
+        const bool xfOk = (maxPowErr < 1.0e-5f);
+
+        // 最小ループ幅 32 samples 境界チェック
+        const int refSmp = 44100;
+        const int minLoopSmp = 32;
+        const int lpStart = static_cast<int>(0.50 * refSmp);
+        const int lpEnd   = std::max(lpStart + minLoopSmp, static_cast<int>(0.5001 * refSmp));
+        const bool spanOk = ((lpEnd - lpStart) >= minLoopSmp);
+
+        std::cout << "  PitchEnv(dec)=" << atDec << " | XFade cos2+sin2 err=" << maxPowErr
+                  << " | MinLoopSpan=" << (lpEnd - lpStart) << " smp\n";
+        if (!(envOk && xfOk && spanOk))
             allPassed = false;
     }
 

@@ -27,6 +27,9 @@ public:
     static float analyzePitchYin(const float* samples, int numSamples, double sampleRate,
                                  float minFreq = 20.0f, float maxFreq = 1200.0f);
 
+    static float analyzePitchYinDetailed(const float* samples, int numSamples, double sampleRate,
+                                         float minFreq, float maxFreq, float& outClarity);
+
     static int parseKeyFromFileName(const juce::String& fileName, bool& outIsMinor);
     static int parseKeyFromFileNameDetailed(const juce::String& fileName, bool& outIsMinor, bool& outHasExplicitOctave);
 

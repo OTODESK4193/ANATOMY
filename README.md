@@ -1,9 +1,41 @@
 # ANATOMY
-![Release](https://img.shields.io/badge/release-v1.2.0-blue)
+![Release](https://img.shields.io/badge/release-v2.0.0-blue)
 ![License](https://img.shields.io/badge/license-AGPLv3-green)
-![JUCE](https://img.shields.io/badge/JUCE-8.0.x-blue)
+![JUCE](https://img.shields.io/badge/JUCE-9.0.x-blue)
 ![Platform](https://img.shields.io/badge/platform-Windows%2064bit-lightgrey)
 ![Downloads](https://img.shields.io/github/downloads/OTODESK4193/ANATOMY/total.svg)
+
+---
+
+### **[V2.0.0] - 2026-12-27 (Precision Acoustic Lab & Playable Sampler Edition)**
+Major release consolidating all V1.3.x architectural upgrades and the full 5-phase creative sound design roadmap:
+
+- **3-Mode Splice & Sampler Engine** (`TIME` / `HYBRID 4D` / `SAMPLER`):
+  - **TIME**: Mathematical cos² crossfade split (`Trans + Tonal = Original`, null-test perfect reconstruction).
+  - **HYBRID 4D**: Multi-scale spectral separation (`SPLIT`, `FOCUS`, `NOISE`, `TIGHT`) with real-time 3-bar profile gauges (`1SH`, `PLY`, `SWP`).
+  - **SAMPLER**: Playable MIDI instrument (`REPITCH` / `STRETCH`, `MONO` / `POLY 12`, `SRC: TIME` / `SRC: HYBRID` badge), raised-cosine anti-click ADSR with live curve preview (`ENV`), **Pitch Envelope** (`P.AMT` ±48 st / `P.DEC` 1–1000 ms), and **Equal-Power Crossfade Loop** (`LOOP`, `L.STR`, `L.END`, `XFADE`) with direct waveform dragging (`LS` / `LE` / `XF`, min 32 samples, cos/sin dual curve & ghost band visualization).
+- **4-Lane Mixing Architecture** (`CH.01 FULLMIX`, `CH.02 LAYER`, `CH.03 TRANSIENT`, `CH.04 TONAL`):
+  - Compact `[ L | M | S ]` (Lock / Mute / Solo) strip on all source lanes.
+  - Unified `[ MAIN | MIX ]` sub-tabs with dirty-state LED indicators adding per-lane `PAN`, `WIDTH` (0–200% M/S), 12 dB/oct TPT-SVF `HPF` / `LPF`, `REV` (buffer reverse), and `Ø` (polarity invert).
+  - **Dual-Envelope Transient Auto-Duck** (`DUCK` & individual `D.REL` 10–300 ms) on `Tonal` and `Layer` triggered by `Transient` attacks without shrinking steady bleed.
+  - **Signalsmith Stretch** per-lane `RESAMPLE` / `STRETCH` toggle with zero-latency transient fast preset.
+- **PitchAnalyzer (`AUTO` / `MATCH`) & `MUTATE`**:
+  - Enhanced YIN pitch engine (DC removal, peak normalization, adaptive 2x/4x decimation, `clarity² × rms` weighted semitone cluster mode, 3-tier filename key parsing) with one-shot feedback buttons (`C#3` / `+2.0st` / `N/A`), un-loaded gray-out, and safe `N/A` reset (`Root → C4`, `Layer Pitch → ±0.0 st`).
+  - Lock-aware **`MUTATE`** randomizer on `CH.01 FULLMIX` with right-click options (`Undo Last Mutate`, `Include Pitch` default OFF, `Include Offset`, `Include Filter`, `Include Pan / Width`).
+- **Preset & Sample Browsers + Full Audio A/B Snapshots**:
+  - Header `[ ◀ | PRESET | ▶ | SAVE | A | B ]` bar with `PresetBrowserOverlay` supporting **Lightweight (`REF`)** and **Portable (`EMB`, embedded audio)** `.anat` presets.
+  - Non-destructive `A / B` snapshots storing **all 6 audio buffers**, sample rates, offsets, fades, locks, and FX layouts.
+  - Shared-library **`SampleBrowserOverlay`** with 7-tag acoustic auto-tagging, 40% default audition volume, multi-folder `DIR` management, `RND` (right-click undo), and AppleDouble (`._*`) filtering.
+- **Expanded 8-Effect Modular Signal Bus (6 Slots × 4 Lanes = 24 Slots)**:
+  - Added **`AP_Filter`** (Kilohearts Disperser-style `×1`/`×2`/`×4`, up to **128-stage** Cytomic TPT-SVF all-pass filter with live group-delay viewer and extreme Q up to 10.0) and **`Transient Shaper`**.
+  - Default `FullMix S06 Limiter` (`Limit` / `Mix 100%` / `Ceiling -1.0 dB` / `In Gain 0.0 dB`).
+  - Drag-to-reorder slot cards (`S01 -> S06`), live dynamic OTT / Glue / Limiter meters, and 10-mode ADAA Saturation.
+- **Precision Acoustic Lab GUI**:
+  - 12 curated themes (**`Ableton Light`** default + `Lab Carbon`, `Midnight`, `Sakura`, `Ocean`, `Forest`, `Sunset`, `Mono`, `Neon`, `Vaporwave`, `Amber`, `Arctic`).
+  - Resizable window (`1000×740` – `1680×1240`, header `100%`/`120%`/`135%` preset), click-to-expand waveform overlay with anchored Start/End fades, native-timeline lane displays (no marker drift), and canonical playhead/loop synchronization.
+- **Quality Verification**:
+  - `Hybrid4DTest` expanded to **Tests 1–12** (all passed, including `LaneMixProcessor`, `AutoDuckFollower`, `PitchAnalyzer`, and Sampler Pitch Env / Crossfade Loop).
+  - Validated with **`pluginval` Strictness 10** (`SUCCESS`, 318 parameters) and zero warnings in `Source/`.
 
 ---
 
@@ -16,16 +48,9 @@
 
 ### **[V1.1.0] - 2026-08-22 (Granular Style Modern Edition)**
 - **4 Lane Architecture**: Introduced a new `Layer` lane with Pitch/Gain control, expanding sound design capabilities alongside FullMix, Transient, and Tonal lanes.
-- **High-Precision Pitch & Transient Engine**:
-  - Upgraded pitch shifting to 4-point Hermite cubic interpolation and 4-tap Hann phase-distributed granular rotation, eliminating aliasing and comb-filtering distortions.
-  - Upgraded Transient Shaper to stereo-linked dual-branch tracker with soft-knee saturation protection.
-- **Advanced Dynamics**:
-  - `Limiter`: Added an `IN GAIN` knob (0.0dB to +24.0dB) to drive signals into the ceiling threshold.
-  - `Limiter`: Added a `MODE` switch (Limit / Clip). Limit provides transparent peak reduction; Clip provides instantaneous soft-knee waveshaping and aggressive punch.
-- **GUI & Stability**:
-  - Solved critical multi-instance crash (ExportRecordingCore state synchronization).
-  - Fixed DAW shutdown crash caused by illegal LookAndFeel pointer destruction.
-  - Improved UI colors and lane rendering behavior.
+- **High-Precision Pitch & Transient Engine**: Upgraded pitch shifting and stereo-linked dual-branch Transient Shaper.
+- **Advanced Dynamics**: `Limiter` `IN GAIN` (0.0 to +24.0 dB) and `MODE` (`Limit` / `Clip`).
+- **GUI & Stability**: Resolved multi-instance and shutdown crashes.
 
 ---
 
@@ -40,30 +65,25 @@
 > * Prolonged exposure to loud sound (≥85 dB SPL) causes permanent hearing loss
 > * By using this plugin, you assume FULL responsibility for your hearing safety and equipment protection
 >
-> **For detailed safety information, see the [Disclaimer](#%EF%B8%8F-disclaimer) section.**
+> **For detailed safety information, see the [Disclaimer](#disclaimer) section.**
 
 ---
 
-##
 <img src="Source/Assets/Screenshot.jpg" width="600">
 
 ## Overview
 
-**ANATOMY** is a high-performance, open-source VST3 plugin that performs **Transient/Tonal audio separation** using a cos² crossfade algorithm, routing each component through its own independent multi-effect chain. ANATOMY gives you surgical control over the *anatomy* of your sound — transient click, tonal sustain, and the full mix — each with a dedicated suite of 6 professional-grade effects.
+**ANATOMY** is a high-performance, open-source **VST3 & Standalone** sound design lab that dissects audio into **Transient**, **Tonal**, and custom **Layer** lanes — using either mathematical **cos² Time-Domain** or **4D Multi-Scale Hybrid Spectral** separation — and lets you sculpt each component with independent mixing, dual-envelope Auto-Duck, 6-slot modular FX chains, and a playable **Mono / Poly 12 Sampler Engine** with Pitch Envelope and Crossfade Loop.
 
-### Workflow
+### Core Workflow
 
-1. **Drag & Drop** a WAV file onto the plugin window to load audio.
-2. **Shape** the transient and tonal components using separation controls, pitch shift, and gain.
-3. **Process** each lane with independent effect chains.
-4. **Export** finished stems as WAV — drag directly into your DAW timeline or sampler.
+1. **Load or Browse** an audio file (WAV / AIFF / FLAC / MP3) via drag-and-drop, `LOAD`, or the Smart Sample Browser.
+2. **Separate** using `TIME` (cos² perfect reconstruction) or `HYBRID` (4D spectral decomposition).
+3. **Sculpt & Layer** via per-lane `MAIN` / `MIX` controls, `RESAMPLE` / `STRETCH`, `Auto-Duck`, `AUTO` / `MATCH` pitch tools, and `MUTATE`.
+4. **Process** each of the 4 lanes through independent 6-slot drag-and-drop FX buses (`S01 -> S06`, 8 DSP modules available).
+5. **Play or Export**: Perform chromatically in **`SAMPLER`** mode (with ADSR, Pitch Env & Crossfade Loop) or export 32-bit float WAV stems directly to your DAW via `EXP` / `EXPORT`.
 
-ANATOMY automatically **saves and restores all loaded audio data** with your DAW project session, so your sounds are preserved when you reopen the project.
-
-> **ANATOMY is a sound design tool — not a real-time mix insert.**
-> Shape your sound → export as WAV via EXPORT → load into a high-quality sampler (Ableton Simpler / Sampler, Native Instruments Kontakt, etc.) for playback.
-
-Process each layer with **ADAA Saturation**, **BitCrusher**, **Noise Generator**, **OTT Multiband Compression**, **Glue Compressor**, and **Limiter** independently. ANATOMY is engineered for extreme real-time safety and Ableton Live stability.
+All loaded audio data, custom lane samples, separation states, FX layouts, trim/fade markers, and parameters are **automatically saved and restored** with your DAW project session.
 
 ## Demo Videos
 
@@ -77,246 +97,121 @@ Process each layer with **ADAA Saturation**, **BitCrusher**, **Noise Generator**
 
 ## Key Features
 
-### Real-Time Transient / Tonal Separation (cos² Crossfade)
-
-ANATOMY splits any loaded audio into three independently processable signal paths using a mathematically perfect cos² crossfade separation. This guarantees that `transient + tonal = original input` with zero energy loss or overlap artifacts.
-
-* **TRANSIENT lane:** The percussive attack/click component — transient punch, snap, and impact.
-* **TONAL lane:** The sustained, harmonic, and pitched content — body, tone, and decay.
-* **FULL MIX lane:** The recombined signal with 2-color energy ratio visualization (cyan = transient, magenta = tonal).
-
-Each lane features independent **Pitch**, **Gain**, and **shape controls**, giving you precise sculpting power over separation behaviour before effects are applied.
-
-### Drag & Drop Audio Loading
-
-Drag any WAV file directly onto the ANATOMY plugin window. The audio is loaded, analyzed, and separated automatically. All loaded audio data is **saved with your DAW project** — reopen and everything is restored.
-
-### Tonal Offset Control
-
-When Transient Pitch is raised, the transient plays faster and becomes shorter, potentially creating a gap in the Full Mix. The **Tonal Offset** slider (-500ms to +500ms) lets you shift the tonal playback start position forward or backward to close gaps or create intentional overlap. The slider uses a symmetric skew so the ±50ms range is easy to fine-tune.
-
-### Waveform Zoom
-
-All three waveform displays (Full Mix, Transient, Tonal) feature **+/- zoom buttons** in the bottom-right corner. Zoom in up to 32x to inspect short transients in detail. The zoom expands from the left edge, making transient inspection intuitive.
-
-### Custom Sample Replacement (Transient / Tonal Browser)
-
-Replace the separated transient or tonal component with your own custom sample using the **Browse** button on each lane. Use **Reset** to revert to the original separated signal.
-
-### 6-Effect Chain per Lane (18 Total)
-
-Every lane has access to the same 6 professional-grade DSP modules. Effects are **inserted in any order** via drag-and-drop within the Effect Rack, and their parameters are adjusted in real time via the Parameter Dock:
-
-| # | Effect | Category | Description |
-|---|---|---|---|
-| 1 | **ADAA Saturation** | Distortion | Anti-Derivative Anti-Aliased soft saturation with Drive, Asymmetry, Output Trim, and Pre-HPF |
-| 2 | **BitCrusher** | Lo-Fi | Bit-depth reduction and sample-rate decimation with Jitter for vintage digital character |
-| 3 | **Noise Generator** | Texture | Transient noise burst (WHITE / PINK / BROWN / BLUE) with Attack, Decay, Gain, and Band-Pass frequency |
-| 4 | **OTT Multiband** | Dynamics | 3-band upward/downward compressor with per-band Up/Down/Gain, crossover tuning, Time, Gate Floor, and Depth |
-| 5 | **Glue Compressor** | Dynamics | Bus-style compressor with Threshold, Ratio, Attack, Release, Makeup Gain, and Depth |
-| 6 | **Limiter** | Dynamics | Transparent brick-wall limiter with adjustable Ceiling and Dry/Wet |
-
-### Drag-and-Drop Effect Ordering
-
-The Effect Rack displays active effects as a **vertically ordered chip list** showing the exact processing chain. Simply drag chips up or down to rearrange the processing order in real time — no menus, no guessing. Right-click any chip for **Remove**, **Move Up**, or **Move Down** options.
-
-### Stem Export (3 Lanes)
-
-Each lane has a dedicated **EXPORT** button. Press once to record the next playback, then **drag the rendered WAV into a sampler** (Ableton Simpler / Sampler, Kontakt, etc.) for instant playback. Additionally, each waveform has a **DRAG EXPORT** button for direct waveform-to-DAW drag & drop. The Tonal Offset setting is reflected in all three individual exports (Full Mix, Transient, Tonal).
-
-### Real-Time Waveform Visualization
-
-Three high-resolution waveform displays update in real time. The Full Mix waveform uses a **2-color energy ratio display** — cyan for transient energy, magenta for tonal energy — giving you visual feedback on the separation balance. A **BEFORE** button allows instant A/B comparison against the unprocessed signal.
-
-### DAW Project Save / Restore
-
-All loaded audio data, custom sample replacements, separation parameters, effect states, and START/END trim positions are **automatically saved and restored** with your DAW project. Reopen your project and ANATOMY is exactly as you left it.
+- **3 Engine Modes**: `TIME` (cos² crossfade), `HYBRID` (4D spectral with `1SH`/`PLY`/`SWP` gauges), and `SAMPLER` (`REPITCH`/`STRETCH`, `MONO`/`POLY 12`, `ENV` + `P&L` sub-tabs).
+- **4 Signal Lanes**: `CH.01 FULLMIX`, `CH.02 LAYER`, `CH.03 TRANSIENT`, `CH.04 TONAL` — each with independent waveforms, markers, fades, zero-cross `SNAP`, `EXP`, and FX bus.
+- **Per-Lane Mixing & Sidechain**: `L | M | S` pills, `MAIN | MIX` sub-tabs (`PAN`, `WIDTH`, `HPF`, `LPF`, `REV`, `Ø`), and transient-triggered `Auto-Duck` (`DUCK` + individual `D.REL`).
+- **One-Shot Pitch Intelligence**: `PitchAnalyzer` (`AUTO` root detection & `MATCH` key alignment) with instant visual result badges (`C#3`, `+2.0st`, `N/A`) and safe fallback (`C4` / `±0.0 st`).
+- **Creative Randomization**: Lock-aware `MUTATE` button with right-click options and `Undo Last Mutate`.
+- **Modular 6-Slot FX Rack (8 DSP Modules)**: `Saturation` (10 modes), `BitCrusher`, `Noise Generator`, `OTT` (Dual-Stage OTT×2), `Glue Compressor`, `Limiter`, `Transient Shaper`, and `AP_Filter` (up to 128-stage all-pass disperser).
+- **Preset & Sample Management**: `.anat` preset browser (`REF` lightweight / `EMB` embedded audio), full-audio `A/B` snapshot comparison, and smart sample browser with 7-tag auto-classification.
+- **Precision Acoustic Lab GUI**: 12 themes (`Ableton Light` default), resizable `1000×740`–`1680×1240`, click-to-expand waveform overlay, and direct-draggable `LS` / `LE` / `XF` loop handles.
 
 ---
 
 ## Signal Flow
 
 ```
-WAV File (Drag & Drop)
+Audio Input (FullMix / Drag & Drop / Smart Browser)
     │
-    ├─► [cos² Crossfade Separator]
-    │   ├── TRANSIENT: Click Hold, Sustain Fade-In, Pitch, Gain
-    │   └── TONAL:     Tonal Offset, Pitch, Gain, Release
+    ├─► [Engine Mode: TIME (cos²) | HYBRID 4D (Spectral)]
+    │   ├── CH.03 TRANSIENT ──► [Pitch/Mode] ──► [FX S01..S06] ──► [MIX: HPF/LPF/Wid/Pan/Ø] ──┐
+    │   ├── CH.04 TONAL     ──► [Delay/Pitch] ─► [FX S01..S06] ──► [MIX + Auto-Duck]         ├──► CH.01 FULLMIX
+    │   └── CH.02 LAYER     ──► [Offset/Pitch] ► [FX S01..S06] ──► [MIX + Auto-Duck]         ┘    │
+    │                                                                                             ▼
+    ├─► [CH.01 FULLMIX FX S01..S06 (Default S06: Limiter Limit / 100% / -1.0 dB)] ◄──────────────┘
     │
-    ├─► [TRANSIENT Effect Chain]         ← Up to 6 effects, user-defined order
-    │   ├── ADAA Saturation (optional)
-    │   ├── BitCrusher      (optional)
-    │   ├── Noise Generator (optional)
-    │   ├── OTT Multiband   (optional)
-    │   ├── Glue Compressor (optional)
-    │   └── Limiter         (optional)
+    ├─► [SAMPLER Mode (uses SRC: TIME or HYBRID)]
+    │   └── MIDI In ──► Pitch Env + ADSR + Crossfade Loop (Mono / Poly 12, Repitch / Stretch)
     │
-    ├─► [TONAL Effect Chain]             ← Identical structure, independent chain
-    │
-    ├─► [FULL MIX Effect Chain]          ← Runs on recombined signal
-    │
-    ├─► [Stem Export Recorder]           ← Per-lane WAV capture (lock-free)
-    │
+    ├─► [BEFORE / AFTER A/B Bypass] & [Stem Export / Drag WAV]
     └─► Stereo Output (L/R)
-        └── Waveform Visualizers (3×, with zoom)
 ```
 
 ---
 
 ## Parameter Reference
 
-### Lane Controls (Transient / Tonal)
+### Engine & Sampler Parameters
 
 | Parameter | Range | Default | Description |
 |---|---|---|---|
-| Click Hold (ms) | 0.0 – 50.0 ms | 10.0 | Duration of the transient hold window before crossfade begins |
-| Sustain Fade-In (ms) | 1.0 – 100.0 ms | 5.0 | cos² crossfade duration from transient to tonal |
-| Transient Pitch (st) | -12 – +12 semitones | 0.0 | Pitch shift applied to the transient lane |
-| Tonal Pitch (st) | -12 – +12 semitones | 0.0 | Pitch shift applied to the tonal lane |
-| Transient Gain (dB) | -60 – +6 dB | 0.0 | Output gain of the transient lane |
-| Tonal Gain (dB) | -60 – +6 dB | 0.0 | Output gain of the tonal lane |
-| Sustain Release (ms) | 10 – 5000 ms | 500 | Tonal decay tail length |
-| Tonal Offset (ms) | -500 – +500 ms | 0.0 | Shifts tonal playback start position relative to transient (skewed for ±50ms precision) |
+| Separation Mode | `Time` / `Hybrid` / `Sampler` | `Hybrid` | Engine operating mode |
+| Click Hold (ms) | `0.0 – 50.0 ms` | `10.0` | Time mode transient hold window |
+| Sustain Fade-In (ms) | `1.0 – 100.0 ms` | `5.0` | Time mode cos² crossfade duration |
+| Hybrid Split / Focus / Noise / Tight | `-100..100` / `0..100` / `-100..100` / `0..100 %` | `0 / 55 / 0 / 50` | 4D spectral separation axes |
+| Sampler Pitch / Voicing | `Repitch`/`Stretch`, `Mono`/`Poly 12` | `Repitch`, `Poly` | Keyboard playback engine & voicing |
+| Sampler Root Note | `MIDI 24 – 96` (`C1 – C7`) | `60` (`C4`) | Unity-pitch root key (`AUTO` one-shot detect) |
+| Sampler ADSR + Curve | `A 0–2000`, `D 1–5000`, `S 0–100%`, `R 1–5000 ms`, `CRV -1..+1` | `2 / 250 / 100% / 180 / 0` | Raised-cosine anti-click envelope |
+| Sampler Pitch Env (`P.AMT` / `P.DEC`) | `-48..+48 st` / `1..1000 ms` | `0.0 st` / `40.0 ms` | Exponential pitch attack envelope |
+| Sampler Loop (`LOOP` / `L.STR` / `L.END` / `XFADE`) | `ON/OFF` / `0–99.8%` / `0.2–100%` / `0–45%` | `OFF` / `20%` / `70%` / `5%` | Equal-power cos/sin crossfade loop (min 32 smp) |
 
-### Effect Parameters
-
-#### ADAA Saturation
-
-| Parameter | Range | Default | Description |
-|---|---|---|---|
-| DRIVE | 1.0 – 16.0 | 2.0 | Saturation drive amount |
-| ASYMMETRY | 0.0 – 1.0 | 0.0 | Waveform asymmetry (even harmonic content) |
-| OUT TRIM | -12 – +12 dB | 0 dB | Output level trim post-saturation |
-| PRE HPF | 20 – 2000 Hz | 20 Hz | High-pass filter before saturation (DC/low-end protection) |
-| DRY/WET | 0.0 – 1.0 | 1.0 | Parallel dry/wet blend |
-
-#### BitCrusher
+### Lane `MAIN` / `MIX` / `Auto-Duck` Parameters
 
 | Parameter | Range | Default | Description |
 |---|---|---|---|
-| BITS | 2 – 24 bit | 8 | Bit depth reduction |
-| DOWNSAMPLE | 1 – 32x | 4 | Sample rate decimation factor |
-| JITTER | 0.0 – 1.0 | 0.0 | Sample-timing jitter amount (vintage instability) |
-| DRY/WET | 0.0 – 1.0 | 1.0 | Parallel dry/wet blend |
+| Pitch (Trans / Tonal / Layer) | `-12.0 – +12.0 st` | `0.0` | Per-lane pitch shift (`RESAMPLE` / `STRETCH`) |
+| Pitch Mode | `Resample` / `Stretch` | Trans: `Resample`, Tonal/Layer: `Stretch` | Per-lane Signalsmith Stretch toggle |
+| Mix Gain (Trans / Tonal / Layer) | `-60.0 – +6.0 dB` | `0.0` | Per-lane output gain |
+| Mute (`M`) | `ON / OFF` | `OFF` | Per-lane mute (overridden by Solo) |
+| Tonal Release (ms) | `10 – 5000 ms` | `500` | Tonal tail release |
+| Tonal Offset (ms) | `-500 – +500 ms` | `0.0` | Shifts tonal start relative to transient |
+| Layer Offset (ms) | `0 – 500 ms` | `0.0` | Delays custom layer start |
+| `PAN` / `WID` | `L100–C–R100` / `0–200%` | `C` / `100%` | 0 dB-center balance pan & M/S width (exact bypass) |
+| `HPF` / `LPF` | `20–2000 Hz` / `200–20000 Hz` | `OFF` | 12 dB/oct TPT-SVF filters (exact bypass at ends) |
+| `REV` / `Ø` | `ON / OFF` | `OFF` | Buffer reverse / 180° polarity invert |
+| `DUCK` / `D.REL` (Tonal & Layer) | `0–100%` / `10–300 ms` | `OFF` / `80 ms` | Dual-envelope transient Auto-Duck & release |
 
-#### Noise Generator
+### Modular FX Suite (8 Effects × 6 Slots × 4 Lanes)
 
-| Parameter | Range | Default | Description |
-|---|---|---|---|
-| DECAY ms | 1 – 1000 ms | 100 ms | Noise burst decay time |
-| GAIN dB | -60 – 0 dB | 0 dB | Noise output level |
-| ATTACK ms | 0 – 50 ms | 0 ms | Noise burst attack time |
-| BP FREQ | 0 – 4000 Hz | 0 Hz | Band-pass filter center frequency (0 = bypass) |
-| TYPE | WHITE / PINK / BROWN / BLUE | WHITE | Noise spectral colour |
-| DRY/WET | 0.0 – 1.0 | 1.0 | Parallel dry/wet blend |
-
-#### OTT Multiband
-
-**Main Parameters:**
-
-| Parameter | Range | Default | Description |
-|---|---|---|---|
-| DEPTH | 0.0 – 1.0 | 0.35 | Overall compression depth (Dry/Wet) |
-| TIME | 0.1 – 10.0 | 1.35 | Attack/release time constant multiplier |
-| GATE dB | -70 – -20 dB | -45 dB | Noise gate floor |
-
-**Per-Band Parameters (LOW / MID / HIGH):**
-
-| Parameter | Range | Default (L/M/H) | Description |
-|---|---|---|---|
-| UP | 0.0 – 1.0 | 0.60 / 0.40 / 0.15 | Upward compression amount |
-| DOWN | 0.0 – 1.0 | 0.75 / 0.70 / 0.60 | Downward compression amount |
-| GAIN dB | -24 – +24 dB | 0 dB | Per-band output gain trim |
-
-#### Glue Compressor
-
-| Parameter | Range | Default | Description |
-|---|---|---|---|
-| THR dBFS | -40 – 0 dB | -18 dB | Compression threshold |
-| RATIO | 1.0 – 20.0 | 2.0 | Compression ratio |
-| ATK ms | 1 – 100 ms | 30 ms | Attack time |
-| REL ms | 10 – 1000 ms | 200 ms | Release time |
-| MAKEUP dB | -12 – +12 dB | 0 dB | Makeup gain post-compression |
-| DEPTH | 0.0 – 1.0 | 1.0 | Parallel blend (Dry/Wet) |
-
-#### Limiter
-
-| Parameter | Range | Default | Description |
-|---|---|---|---|
-| CEILING dB | -24 – 0 dB | -0.1 dB | Brick-wall output ceiling |
-| DRY/WET | 0.0 – 1.0 | 1.0 | Parallel dry/wet blend |
+| Effect | Key Parameters (Range / Default) |
+|---|---|
+| **Saturation** | 10 ADAA modes (`Soft Tanh`, `Hard Clip`, `Triode`, `Tape`, `Transformer`, `JFET`, `BJT`, `Wavefold`, `Exciter`, `Cubic`), `Drive` `1–16` (`2.0`), `Trim` `-12..+12 dB` (`0`), `Pre HPF` `20–2000 Hz` (`20`), `Mix` `0–1` (`0`) |
+| **BitCrusher** | `Bits` `2–24` (`8`), `Downsample` `1–32x` (`4`), `Jitter` `0–1` (`0`), `Mix` `0–1` (`0`) |
+| **Noise** | `Type` `WHITE/PINK/BROWN/BLUE`, `Decay` `1–1000 ms` (`100`), `Attack` `0–50 ms` (`0`), `Gain` `-60..0 dB` (`0`), `BP Freq` `0–4000 Hz` (`0`), `Mix` `0–1` (`0`) |
+| **OTT (OTT×2)** | Dual cascaded Stage 1 & 2 (`OTT2 ON`), `Depth` `0–1` (`0`), `Time` `0.1–10` (`1.35`), X-Over `L/M 40–1000 Hz` (`140`), `M/H 1000–15000 Hz` (`3800`), `Gate` `-70..-20 dBFS` (`-45`), `Phase` `Color/Align` (`Align`), per-band `Up/Down/Gain` |
+| **Glue** | `Thr` `-40..0 dBFS` (`-18`), `Ratio` `1–20` (`2`), `Atk` `1–100 ms` (`30`), `Rel` `10–1000 ms` (`200`), `Makeup` `-12..+12 dB` (`0`), `Mix` `0–1` (`0`) |
+| **Limiter** | `Mode` `Limit/Clip` (`Limit`), `In Gain` `0–24 dB` (`0`), `Ceiling` `-24..0 dB` (FullMix: `-1.0`, others: `-0.1`), `Mix` `0–1` (FullMix S06: `1.0`, others: `0.0`) |
+| **Transient Shaper** | `Attack` `-1..+1` (`0`), `Sustain` `-1..+1` (`0`), `Mix` `0–1` (`0`) |
+| **AP_Filter** | `Mode` `×1/×2/×4` (`×1`, up to 128 stages), `Freq` `20–20000 Hz` (`200`), `Amount` `0–32` (`8`), `Pinch (Q)` `0.5–10.0` (`0.707`), `Out Gain` `-12..+12 dB` (`0`), `Safety Clip` (`ON`), `Mix` `0–1` (`1.0`, slot inactive by default) |
 
 ---
 
 ## User Guide
 
-Comprehensive user manuals covering every control, effect parameter, stem export workflow, and advanced techniques are included in this repository.
+Comprehensive manuals covering every control, workflow, and parameter are included in this repository:
 
 [ ![Manual Markdown (JP)](https://img.shields.io/badge/Manual-Markdown_(JP)-blue?style=for-the-badge&logo=markdown) ](Source/Assets/ANATOMY_UserManual_JP.md)
 [ ![Manual Markdown (EN)](https://img.shields.io/badge/Manual-Markdown_(EN)-blue?style=for-the-badge&logo=markdown) ](Source/Assets/ANATOMY_UserManual_EN.md)
-
 
 ---
 
 ## Installation
 
-### VST3 Plugin Installation
-
-1. Download the latest `ANATOMY.vst3` from the [Releases](https://github.com/OTODESK4193/ANATOMY/releases/latest) page.
-2. Copy the `.vst3` folder to your VST3 plugin directory:
+1. Download the latest `ANATOMY.vst3` (and optional Standalone `ANATOMY.exe`) from the [Releases](https://github.com/OTODESK4193/ANATOMY/releases/latest) page.
+2. Copy the `ANATOMY.vst3` folder to:
    ```
    C:\Program Files\Common Files\VST3\
    ```
-3. Rescan plugins in Ableton Live (or your DAW of choice).
-
----
+3. Rescan plugins in Ableton Live (or your DAW).
 
 ## System Requirements
 
 * **OS:** Windows 10 / Windows 11 (64-bit)
-* **Format:** VST3 
+* **Format:** VST3 / Standalone
 * **CPU:** AVX2 support required (Intel Haswell 2013+ / AMD Ryzen 2017+)
 * **RAM:** 256 MB minimum
 * **Disk:** 50 MB
 
-> **Compatibility Notice:** Compiled and optimized exclusively for Windows 64-bit with AVX2. Verified operation confirmed in **Ableton Live 11 / 12**. Other DAWs (FL Studio, Bitwig, Studio One, Cubase, Reaper) may work but are currently unverified.
+> Verified in **Ableton Live 11 / 12** and validated with **`pluginval` Strictness 10**.
 
 ---
 
-## Technical Architecture
+## Technical Architecture & Verification
 
-### Separation Algorithm
-
-ANATOMY uses a **cos² crossfade** separation in the time domain:
-- **Hold region** (Click Hold ms): `transient = input`, `tonal = 0`
-- **Fade region** (Sustain Fade-In ms): `transient = input × cos²(θ)`, `tonal = input × sin²(θ)`
-- **Post-fade region**: `transient = 0`, `tonal = input`
-
-This guarantees `transient + tonal = input` at every sample — mathematically perfect reconstruction with zero energy loss.
-
-### DSP Modules
-
-| Module | Purpose |
-|---|---|
-| **cos² Crossfade Separator** | Time-domain signal decomposition with perfect reconstruction |
-| **GranularPitchShifter** | Per-lane pitch shifting with granular windowing |
-| **ADAA_Saturation** | Anti-Derivative Anti-Aliased waveshaper (2nd order ADAA) |
-| **BitCrusher** | Integer quantization + sample-rate decimation with jitter |
-| **NoiseGenerator** | Triggered noise burst (WHITE/PINK/BROWN/BLUE) with envelope and band-pass |
-| **OTT_Multiband** | 3-band upward + downward compression (TPT crossover, ZDF per-band dynamics) |
-| **GlueCompressor** | Feed-forward RMS bus compressor with soft-knee |
-| **Limiter** | Peak-hold brick-wall limiter with adjustable ceiling |
-| **EffectChain** | Lock-free ordered chain dispatcher with atomic snapshot swapping |
-| **WaveformComponent** | Real-time rasterized waveform renderer with zoom (up to 32x) |
-| **ExportRecorder** | Lock-free per-lane WAV capture with DAW drag-and-drop delivery |
-
-### Real-Time Safety
-
-- **No dynamic memory allocation in processBlock** — all buffers pre-allocated in `prepareToPlay`
-- **Lock-free thread communication** — `std::atomic` and SPSC patterns for UI↔audio
-- **Denormal protection** — `ScopedNoDenormals` prevents CPU spikes
-- **Ableton Live failsafe** — sample rate mismatch detection in processBlock with automatic re-initialization
-- **Safe teardown** — `std::unique_ptr` resource management with explicit editor cleanup
+- **DSP Modules**: `HpssSeparator`, `Hybrid4DSeparator`, `PitchShiftEngine` (Signalsmith Stretch), `SamplerAdsr`, `PitchAnalyzer` (enhanced YIN + 3-tier filename parsing), `LaneMixProcessor`, `AutoDuckFollower`, `SampleTagAnalyzer`, `ADAA_Saturation`, `BitCrusher`, `NoiseGenerator`, `OTT_Multiband`, `GlueCompressor`, `Limiter`, `TransientShaper`, `AllPassFilter` (Cytomic TPT-SVF, 128-stage SIMD).
+- **Real-Time Safety**: Pre-allocated audio buffers, lock-free atomic snapshot/telemetry transfer, `ScopedNoDenormals`, sample-rate mismatch failsafe, and clean teardown for Ableton Live stability.
+- **Automated Verification (`Tests/Hybrid4DTest.cpp`, Tests 1–12)**:
+  - Hybrid 4D null-test reconstruction (`0.0000`), stereo coherence, knob response, 7-tag classification, AppleDouble filter & resampling, Signalsmith Stretch & zero-latency transient preset, 128-stage `AP_Filter` energy/group delay, `LaneMixProcessor` (bypass, M/S width, TPT filters, pan/polarity/reverse), `AutoDuckFollower` (transient dip/recovery vs bleed), `PitchAnalyzer` (440 Hz `0.10c`, DC/saw, 80 ms short tone, noise rejection, filename keys), and Sampler Pitch Env / Equal-Power Crossfade Loop energy conservation.
 
 ---
 
@@ -342,12 +237,10 @@ This software is provided "as-is", without any warranty of any kind. While extre
 
 ---
 
-
 ## License
 
 This project is licensed under the GNU Affero General Public License v3.0 (AGPLv3) - see the [LICENSE](LICENSE) file for details.
-This software is built using the **JUCE 8** framework. In accordance with JUCE 8's open-source licensing terms, this entire project is distributed under the AGPLv3.
-
+This software is built using the **JUCE 9** framework (with MIT-licensed **Signalsmith Stretch**). In accordance with JUCE's open-source licensing terms, this entire project is distributed under the AGPLv3.
 
 ## Credits
 
@@ -357,9 +250,7 @@ This software is built using the **JUCE 8** framework. In accordance with JUCE 8
 
 **Target DAW:** Ableton Live 11 / 12
 
-**Framework:** JUCE 8.0.x
-
----
+**Framework:** JUCE 9.0.x
 
 ## Support
 

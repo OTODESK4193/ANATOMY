@@ -4999,7 +4999,10 @@ bool AnatomyAudioProcessor::matchLayerPitchToReference(float& outShiftSt, juce::
     const auto refRes = PitchAnalyzer::analyzeOmni(refBuf, rSr, rName);
     if (srcRes.rootNote < 0 || refRes.rootNote < 0)
     {
-        outSummary = "Pitch uncertain (try tonal sound)";
+        if (auto* p = apvts.getParameter("layerPitch"))
+            p->setValueNotifyingHost(p->convertTo0to1(0.0f));
+        outShiftSt = 0.0f;
+        outSummary = "Pitch uncertain - reset Layer Pitch to 0.0 st";
         return false;
     }
 

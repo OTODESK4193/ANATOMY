@@ -190,6 +190,7 @@ public:
             {
                 matchBtn.triggerFeedback("N/A", OneShotActionButton::FeedbackKind::Fail);
                 matchBtn.setTooltip(summary);
+                processor.offlineMixRenderer.triggerRender();
             }
         };
         addAndMakeVisible(matchBtn);

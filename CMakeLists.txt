@@ -180,6 +180,7 @@ add_executable(Hybrid4DTest
     Source/DSP/HpssSeparator.cpp
     Source/DSP/Hybrid4DSeparator.cpp
     Source/DSP/PitchShiftEngine.cpp
+    Source/DSP/PitchAnalyzer.cpp
     Source/DSP/SampleTagAnalyzer.cpp
 )
 target_compile_definitions(Hybrid4DTest PRIVATE

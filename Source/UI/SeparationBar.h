@@ -200,8 +200,11 @@ public:
             }
             else
             {
+                if (auto* p = processor.apvts.getParameter("samplerRootNote"))
+                    p->setValueNotifyingHost(p->convertTo0to1(60.0f));
+                knobRoot.updateText();
                 btnAutoRoot.triggerFeedback("N/A", OneShotActionButton::FeedbackKind::Fail);
-                btnAutoRoot.setTooltip("Could not detect clear pitch (try tonal sound or key tag)");
+                btnAutoRoot.setTooltip("Pitch uncertain - reset Root to C4");
             }
         };
         addChildComponent(btnAutoRoot);
