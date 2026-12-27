@@ -377,15 +377,15 @@ void FxSlotCard::syncDynamicIndicators()
 
 void FxSlotCard::resized()
 {
-    typeBox.setBounds(8, 28, getWidth() - 16, 22);
+    typeBox.setBounds(8, 25, getWidth() - 16, 21);
 
     int fxType = getEffectType();
     if (fxType == 3 || fxType == 7) // OTT (S1/S2) または AP_Filter (FREQ + AMOUNT)
     {
-        const int knobSize = 42;
+        const int knobSize = 40;
         const int s1X = 14;
         const int s2X = getWidth() - 14 - knobSize;
-        const int knobY = 54;
+        const int knobY = 50;
 
         amountKnob.setBounds(s1X, knobY, knobSize, knobSize);
         amountLabel.setBounds(s1X - 6, knobY + knobSize + 2, knobSize + 12, 12);
@@ -394,12 +394,12 @@ void FxSlotCard::resized()
         s2AmountLabel.setBounds(s2X - 6, knobY + knobSize + 2, knobSize + 12, 12);
 
         const int btnW = 46;
-        s2ToggleBtn.setBounds((getWidth() - btnW) / 2, knobY + 12, btnW, 18);
+        s2ToggleBtn.setBounds((getWidth() - btnW) / 2, knobY + 11, btnW, 18);
     }
     else
     {
-        amountKnob.setBounds((getWidth() - 48) / 2, 54, 48, 48);
-        amountLabel.setBounds(0, 102, getWidth(), 12);
+        amountKnob.setBounds((getWidth() - 46) / 2, 50, 46, 46);
+        amountLabel.setBounds(0, 96, getWidth(), 12);
     }
 }
 

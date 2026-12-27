@@ -5,10 +5,10 @@
 
 namespace
 {
-    constexpr int kHeaderH = 26;
-    constexpr int kCardY = 32;
-    constexpr int kCardH = 118;
-    constexpr int kDetailY = 156;
+    constexpr int kHeaderH = 24;
+    constexpr int kCardY   = 29;
+    constexpr int kCardH   = 112;
+    constexpr int kDetailY = 147;
 }
 
 FxRackView::FxRackView(AnatomyAudioProcessor& p) : proc(p)
@@ -801,7 +801,7 @@ void FxRackView::layoutDetails()
     if (fxType < 0 || fxType >= AnatomyAudioProcessor::kNumEffects) return;
 
     int x = 20;
-    int y = kDetailY + 22;
+    int y = kDetailY + 20;
 
     // Saturation Type コンボボックス
     if (fxType == 0)
@@ -867,17 +867,18 @@ void FxRackView::layoutDetails()
 
     // ノブ配置
     const int knobStep = (fxType == 3) ? 70 : ((fxType == 7) ? 72 : 76);
+    const int availKnobH = juce::jlimit(48, 58, getHeight() - (y + 15) - 10);
     for (size_t i = 0; i < detailKnobs.size(); ++i)
     {
         detailKnobLabels[i]->setBounds(x, y, 68, 14);
-        detailKnobs[i]->setBounds(x + 5, y + 15, 58, 58);
+        detailKnobs[i]->setBounds(x + (68 - availKnobH) / 2, y + 15, availKnobH, availKnobH);
         x += knobStep;
     }
 
-    // 右側: 統一計器ビジュアライザ (全 FX 共通の高さ追従)
+    // 右側: 統一計器ビジュアライザ (全 FX 共通の高さ追従・見切れ防止)
     const int graphX = x + 10;
     const int graphW = getWidth() - 20 - graphX;
-    const int graphH = std::max(74, getHeight() - (y + 2) - 10);
+    const int graphH = std::max(58, getHeight() - (y - 1) - 10);
 
     if (fxType == 7)
     {

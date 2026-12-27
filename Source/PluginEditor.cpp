@@ -39,6 +39,7 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
       layerLane(p),
       fxRackView(p),
       sampleBrowser(p),
+      presetBrowser(p),
       expandedWaveform(p)
 {
     formatManager.registerBasicFormats();
@@ -58,19 +59,33 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
     savePresetBtn.setTooltip("Save current state as a preset (Lightweight Ref or Portable Embed Audio)");
     savePresetBtn.onClick = [this] { openSavePresetDialog(); };
 
-    abBtnA.setTooltip("Switch to snapshot A (right-click to copy A <-> B)");
+    abBtnA.setTooltip("Switch to snapshot A (independent audio + FX, right-click to copy A <-> B)");
     abBtnA.onClick = [this] {
         audioProcessor.switchABSlot(0);
+        lastFxLayoutRevision = audioProcessor.getFxLayoutRevision();
         fxRackView.syncFromProcessorLayout();
         updateSoloButtonStates();
+        transientLane.refreshCustomSampleLabel();
+        tonalLane.refreshCustomSampleLabel();
+        layerLane.refreshCustomSampleLabel();
+        transientLane.requestAutoFit();
+        separationBar.syncFromProcessor(true);
+        expandedWaveform.closeOverlay();
         updatePresetBarState();
         repaint();
     };
-    abBtnB.setTooltip("Switch to snapshot B (right-click to copy A <-> B)");
+    abBtnB.setTooltip("Switch to snapshot B (independent audio + FX, right-click to copy A <-> B)");
     abBtnB.onClick = [this] {
         audioProcessor.switchABSlot(1);
+        lastFxLayoutRevision = audioProcessor.getFxLayoutRevision();
         fxRackView.syncFromProcessorLayout();
         updateSoloButtonStates();
+        transientLane.refreshCustomSampleLabel();
+        tonalLane.refreshCustomSampleLabel();
+        layerLane.refreshCustomSampleLabel();
+        transientLane.requestAutoFit();
+        separationBar.syncFromProcessor(true);
+        expandedWaveform.closeOverlay();
         updatePresetBarState();
         repaint();
     };
@@ -151,6 +166,7 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
         layerLane.updateThemeColors();
         fxRackView.updateThemeColors();
         sampleBrowser.updateThemeColors();
+        presetBrowser.updateThemeColors();
         expandedWaveform.updateThemeColors();
         repaint();
         for (auto* child : getChildren()) child->repaint();
@@ -276,6 +292,16 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
         layerLane.refreshFolderIndicators();
     };
     addChildComponent(sampleBrowser);
+
+    // --- 独自プリセットブラウザ (オーバーレイ) ---
+    presetBrowser.onPresetLoadRequested = [this](const juce::File& file) {
+        loadPresetFileWithRefresh(file);
+    };
+    presetBrowser.onPresetStateChanged = [this] {
+        updatePresetBarState();
+        repaint();
+    };
+    addChildComponent(presetBrowser);
 
     // --- 拡大波形エディタ・オーバーレイ ---
     expandedWaveform.onSnapChanged = [this](int laneIdx, bool on) {
@@ -406,12 +432,16 @@ void AnatomyAudioProcessorEditor::showABContextMenu(int clickedSlot)
         [this, clickedSlot](int res) {
             if (res == 1)      audioProcessor.copyABSlot(0, 1);
             else if (res == 2) audioProcessor.copyABSlot(1, 0);
-            else if (res == 3)
-            {
-                audioProcessor.switchABSlot(clickedSlot);
-                fxRackView.syncFromProcessorLayout();
-                updateSoloButtonStates();
-            }
+            else if (res == 3) audioProcessor.switchABSlot(clickedSlot);
+            lastFxLayoutRevision = audioProcessor.getFxLayoutRevision();
+            fxRackView.syncFromProcessorLayout();
+            updateSoloButtonStates();
+            transientLane.refreshCustomSampleLabel();
+            tonalLane.refreshCustomSampleLabel();
+            layerLane.refreshCustomSampleLabel();
+            transientLane.requestAutoFit();
+            separationBar.syncFromProcessor(true);
+            expandedWaveform.closeOverlay();
             updatePresetBarState();
             repaint();
         });
@@ -419,163 +449,12 @@ void AnatomyAudioProcessorEditor::showABContextMenu(int clickedSlot)
 
 void AnatomyAudioProcessorEditor::openPresetMenu()
 {
-    auto files = PresetManager::listPresetFiles();
-    const auto cur = audioProcessor.getCurrentPresetFile();
-
-    juce::PopupMenu menu;
-    menu.addSectionHeader("USER PRESETS (.anat)");
-    if (files.empty())
-    {
-        menu.addItem(9000, "(No presets saved yet)", false);
-    }
-    else
-    {
-        for (int i = 0; i < static_cast<int>(files.size()); ++i)
-        {
-            const auto& f = files[static_cast<size_t>(i)];
-            const bool isCurrent = (f == cur);
-            const bool emb = PresetManager::isPresetEmbedded(f);
-            juce::String label = f.getFileNameWithoutExtension() + (emb ? "  [EMB]" : "  [REF]");
-            menu.addItem(1 + i, label, true, isCurrent);
-        }
-    }
-
-    menu.addSeparator();
-    menu.addItem(8001, "Save Preset...");
-    menu.addItem(8002, "Save As Portable (Embed Audio)...");
-    if (cur.existsAsFile())
-        menu.addItem(8003, "Delete \"" + cur.getFileNameWithoutExtension() + "\"");
-    menu.addItem(8004, "Open Presets Folder");
-    menu.addItem(8005, "Export Preset File...");
-    menu.addItem(8006, "Import Preset File...");
-
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&presetBtn),
-        [this, files](int res) {
-            if (res <= 0) return;
-            if (res >= 1 && res <= static_cast<int>(files.size()))
-            {
-                loadPresetFileWithRefresh(files[static_cast<size_t>(res - 1)]);
-                return;
-            }
-            if (res == 8001) { openSavePresetDialog(); return; }
-            if (res == 8002)
-            {
-                auto* aw = new juce::AlertWindow("Save Portable Preset",
-                    "Saves parameters, FX layout, and embedded audio buffers inside the preset.",
-                    juce::MessageBoxIconType::NoIcon, this);
-                auto defName = audioProcessor.getCurrentPresetFile().existsAsFile()
-                             ? audioProcessor.getCurrentPresetFile().getFileNameWithoutExtension()
-                             : juce::String("My Anatomy Patch");
-                aw->addTextEditor("name", defName, "Preset Name:");
-                aw->addButton("Save Portable", 1, juce::KeyPress(juce::KeyPress::returnKey));
-                aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-                juce::Component::SafePointer<AnatomyAudioProcessorEditor> safeThis(this);
-                juce::Component::SafePointer<juce::AlertWindow> safeAw(aw);
-                aw->enterModalState(true, juce::ModalCallbackFunction::create([safeThis, safeAw](int r) {
-                    if (r == 1 && safeThis != nullptr && safeAw != nullptr)
-                    {
-                        auto nm = safeAw->getTextEditorContents("name").trim();
-                        if (nm.isNotEmpty())
-                        {
-                            auto outFile = PresetManager::makePresetFile(nm);
-                            safeThis->audioProcessor.savePresetToFile(outFile, true);
-                            safeThis->updatePresetBarState();
-                        }
-                    }
-                }), true);
-                return;
-            }
-            if (res == 8003)
-            {
-                auto targetFile = audioProcessor.getCurrentPresetFile();
-                if (targetFile.existsAsFile())
-                {
-                    confirmThen("Delete Preset",
-                        juce::String::fromUTF8("プリセット「") + targetFile.getFileNameWithoutExtension() + juce::String::fromUTF8("」を削除しますか？"),
-                        [this, targetFile] {
-                            targetFile.moveToTrash();
-                            audioProcessor.setCurrentPresetFile({});
-                            updatePresetBarState();
-                        });
-                }
-                return;
-            }
-            if (res == 8004)
-            {
-                PresetManager::getPresetsDirectory().revealToUser();
-                return;
-            }
-            if (res == 8005)
-            {
-                fileChooser = std::make_unique<juce::FileChooser>(
-                    "Export ANATOMY Preset (.anat)",
-                    PresetManager::getPresetsDirectory().getChildFile("MyPreset.anat"),
-                    "*.anat");
-                fileChooser->launchAsync(
-                    juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
-                    [this](const juce::FileChooser& fc) {
-                        auto f = fc.getResult();
-                        if (f != juce::File())
-                        {
-                            if (!f.hasFileExtension(".anat")) f = f.withFileExtension(".anat");
-                            audioProcessor.savePresetToFile(f, true);
-                            updatePresetBarState();
-                        }
-                    });
-                return;
-            }
-            if (res == 8006)
-            {
-                fileChooser = std::make_unique<juce::FileChooser>(
-                    "Import ANATOMY Preset (.anat)",
-                    PresetManager::getPresetsDirectory(),
-                    "*.anat");
-                fileChooser->launchAsync(
-                    juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                    [this](const juce::FileChooser& fc) {
-                        auto f = fc.getResult();
-                        if (f.existsAsFile())
-                            loadPresetFileWithRefresh(f);
-                    });
-                return;
-            }
-        });
+    presetBrowser.openBrowser(false);
 }
 
 void AnatomyAudioProcessorEditor::openSavePresetDialog()
 {
-    auto* aw = new juce::AlertWindow("Save Preset",
-        "Lightweight (default) stores settings + file path references.\nCheck Embed Audio for a portable self-contained preset.",
-        juce::MessageBoxIconType::NoIcon, this);
-
-    const auto cur = audioProcessor.getCurrentPresetFile();
-    const juce::String defName = cur.existsAsFile()
-                               ? cur.getFileNameWithoutExtension()
-                               : (audioProcessor.getLastLoadedFile(0).existsAsFile()
-                                  ? audioProcessor.getLastLoadedFile(0).getFileNameWithoutExtension()
-                                  : juce::String("Untitled"));
-
-    aw->addTextEditor("name", defName, "Preset Name:");
-    aw->addComboBox("mode", { "Lightweight (Path Reference)", "Portable (Embed Audio)" }, "Save Mode:");
-    aw->getComboBoxComponent("mode")->setSelectedItemIndex(0, juce::dontSendNotification);
-    aw->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
-    aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-
-    juce::Component::SafePointer<AnatomyAudioProcessorEditor> safeThis(this);
-    juce::Component::SafePointer<juce::AlertWindow> safeAw(aw);
-    aw->enterModalState(true, juce::ModalCallbackFunction::create([safeThis, safeAw](int r) {
-        if (r == 1 && safeThis != nullptr && safeAw != nullptr)
-        {
-            const auto name = safeAw->getTextEditorContents("name").trim();
-            const bool embed = (safeAw->getComboBoxComponent("mode")->getSelectedItemIndex() == 1);
-            if (name.isNotEmpty())
-            {
-                const auto target = PresetManager::makePresetFile(name);
-                if (safeThis->audioProcessor.savePresetToFile(target, embed))
-                    safeThis->updatePresetBarState();
-            }
-        }
-    }), true);
+    presetBrowser.openBrowser(true);
 }
 
 void AnatomyAudioProcessorEditor::loadPresetFileWithRefresh(const juce::File& file)
@@ -1242,9 +1121,9 @@ void AnatomyAudioProcessorEditor::resized()
     const int baseContentH = kFullMixH + kLanesH + kFxH; // 642
     const int deltaH = contentH - baseContentH;
 
-    const int fullMixH = std::max(118, kFullMixH + static_cast<int>(std::round(deltaH * 0.28f)));
-    const int lanesH   = std::max(206, kLanesH   + static_cast<int>(std::round(deltaH * 0.46f)));
-    const int fxH      = std::max(246, contentH - fullMixH - lanesH);
+    const int fullMixH = std::max(128, kFullMixH + static_cast<int>(std::round(deltaH * 0.17f)));
+    const int fxH      = std::max(252, kFxH      + static_cast<int>(std::round(deltaH * 0.28f)));
+    const int lanesH   = std::max(196, contentH - fullMixH - fxH);
 
     int curY = kHeaderH + 4;
     separationBar.setBounds(kMargin, curY, fullW, kSepBarH);
@@ -1263,8 +1142,9 @@ void AnatomyAudioProcessorEditor::resized()
 
     fxRackView.setBounds(kMargin, curY, fullW, fxH);
 
-    // 最前面スマートブラウザ & 拡大波形オーバーレイ
+    // 最前面スマートブラウザ・プリセットブラウザ & 拡大波形オーバーレイ
     sampleBrowser.setBounds(getLocalBounds());
+    presetBrowser.setBounds(getLocalBounds());
     expandedWaveform.setBounds(getLocalBounds());
 }
 
@@ -1305,7 +1185,7 @@ juce::String AnatomyAudioProcessorEditor::getLaneDisplaySampleName(int laneIndex
 
 void AnatomyAudioProcessorEditor::openExpandedWaveform(int laneIndex)
 {
-    if (audioProcessor.isCurrentlyProcessing() || sampleBrowser.isVisible())
+    if (audioProcessor.isCurrentlyProcessing() || sampleBrowser.isVisible() || presetBrowser.isVisible())
         return;
 
     const int li = juce::jlimit(0, 3, laneIndex);

@@ -137,6 +137,8 @@ target_sources(${PROJECT_NAME} PRIVATE
     "Source/UI/FolderMenuHelper.h"
     "Source/UI/SampleBrowserOverlay.h"
     "Source/UI/SampleBrowserOverlay.cpp"
+    "Source/UI/PresetBrowserOverlay.h"
+    "Source/UI/PresetBrowserOverlay.cpp"
     "Source/UI/ExpandedWaveformOverlay.h"
     "Source/UI/SeparationBar.h"
     "Source/UI/FxSlotCard.h"

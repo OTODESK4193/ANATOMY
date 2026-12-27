@@ -240,20 +240,24 @@ public:
         bx -= (gIn + (tight ? 36 : 40)); dirBtn.setBounds(bx, 5, tight ? 36 : 40, 21);
         bx -= (gIn + (tight ? 46 : 54)); browseBtn.setBounds(bx, 5, tight ? 46 : 54, 21);
 
-        int knobW = 56;
-        int knobAreaW = knobW * 3 + 12;
-        int knobAreaX = getWidth() - knobAreaW - 10;
-        int knobY = 35;
+        const bool compactV = (getHeight() < 138);
+        const int knobW = compactV ? 52 : 56;
+        const int knobGap = 6;
+        const int knobAreaW = knobW * 3 + knobGap * 2;
+        const int knobAreaX = getWidth() - knobAreaW - 10;
+        const int knobY = compactV ? 32 : 35;
+        const int lblH = compactV ? 12 : 14;
+        const int btnH = compactV ? 18 : 20;
 
-        lblOffset.setBounds(knobAreaX, knobY, knobW, 14);
-        knobOffset.setBounds(knobAreaX, knobY + 15, knobW, 56);
+        lblOffset.setBounds(knobAreaX, knobY, knobW, lblH);
+        knobOffset.setBounds(knobAreaX, knobY + lblH + 1, knobW, knobW);
 
-        lblPitch.setBounds(knobAreaX + knobW + 6, knobY, knobW, 14);
-        knobPitch.setBounds(knobAreaX + knobW + 6, knobY + 15, knobW, 56);
-        pitchModeBtn.setBounds(knobPitch.getX() - 6, knobPitch.getBottom() + 3, 68, 20);
+        lblPitch.setBounds(knobAreaX + knobW + knobGap, knobY, knobW, lblH);
+        knobPitch.setBounds(knobAreaX + knobW + knobGap, knobY + lblH + 1, knobW, knobW);
+        pitchModeBtn.setBounds(knobPitch.getX() - (compactV ? 8 : 6), knobPitch.getBottom() + (compactV ? 2 : 3), 68, btnH);
 
-        lblGain.setBounds(knobAreaX + (knobW + 6) * 2, knobY, knobW, 14);
-        knobGain.setBounds(knobAreaX + (knobW + 6) * 2, knobY + 15, knobW, 56);
+        lblGain.setBounds(knobAreaX + (knobW + knobGap) * 2, knobY, knobW, lblH);
+        knobGain.setBounds(knobAreaX + (knobW + knobGap) * 2, knobY + lblH + 1, knobW, knobW);
 
         int waveW = knobAreaX - 18;
         waveform.setBounds(10, 35, waveW, getHeight() - 43);

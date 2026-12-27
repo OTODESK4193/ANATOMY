@@ -4116,11 +4116,52 @@ void AnatomyAudioProcessor::captureABSnapshot(ABSnapshot& dst)
     for (int l = 0; l < 4; ++l)
         getFadeForUI(l, dst.fadeInMs[l], dst.fadeOutMs[l], dst.fadeInTen[l], dst.fadeOutTen[l]);
     dst.soloMode = currentSoloMode.load(std::memory_order_acquire);
+    for (int i = 0; i < 3; ++i)
+        dst.locked[i] = laneLocked[i].load(std::memory_order_acquire);
+    dst.lastSepMode = lastSeparatedModeAtomic.load(std::memory_order_acquire);
+
+    auto copyBuf = [](juce::AudioBuffer<float>& dest, const juce::AudioBuffer<float>& src) {
+        if (src.getNumSamples() > 0 && src.getNumChannels() > 0)
+            dest.makeCopyOf(src);
+        else
+            dest.setSize(0, 0);
+    };
+
+    const juce::ScopedLock sl(lock);
+    dst.fileSr        = fileSampleRate;
+    dst.customTransSr = customTransSampleRate;
+    dst.customTonalSr = customTonalSampleRate;
+    dst.customLayerSr = customLayerSampleRate;
+    for (int i = 0; i < 4; ++i)
+    {
+        dst.lastFiles[i]   = lastLoadedFiles[i];
+        dst.customNames[i] = customSampleNames[i];
+    }
+    copyBuf(dst.rawBuf,         rawInputBuffer);
+    copyBuf(dst.transBuf,       transBufferUI);
+    copyBuf(dst.tonalBuf,       tonalBufferUI);
+    copyBuf(dst.customTransBuf, customTransBuffer);
+    copyBuf(dst.customTonalBuf, customTonalBuffer);
+    copyBuf(dst.customLayerBuf, customLayerBuffer);
 }
 
 void AnatomyAudioProcessor::applyABSnapshot(const ABSnapshot& src)
 {
     if (!src.valid) return;
+
+    // 進行中のバックグラウンド分離を停止し、古いスレッド結果で上書きされる競合を防ぐ
+    needsReanalysis.store(false, std::memory_order_release);
+    hasDebouncedReanalysis.store(false, std::memory_order_release);
+    isAnalysisFinished.store(false, std::memory_order_release);
+    if (isThreadRunning())
+    {
+        signalThreadShouldExit();
+        stopThread(2000);
+    }
+
+    auditionPlayer.stop();
+    pendingClearVoices.store(true, std::memory_order_release);
+
     if (src.apvtsState.isValid())
         apvts.replaceState(src.apvtsState.createCopy());
 
@@ -4136,13 +4177,70 @@ void AnatomyAudioProcessor::applyABSnapshot(const ABSnapshot& src)
     updateRouteOrder(TargetRoute::FullMix,   src.effectOrders[2]);
     updateRouteOrder(TargetRoute::Layer,     src.effectOrders[3]);
 
+    // 全サンプルバッファとファイル履歴をロック下で復元
+    auto copyBuf = [](juce::AudioBuffer<float>& dest, const juce::AudioBuffer<float>& from) {
+        if (from.getNumSamples() > 0 && from.getNumChannels() > 0)
+            dest.makeCopyOf(from);
+        else
+            dest.setSize(0, 0);
+    };
+    {
+        const juce::ScopedLock sl(lock);
+        fileSampleRate        = (src.fileSr > 0.0) ? src.fileSr : 44100.0;
+        customTransSampleRate = (src.customTransSr > 0.0) ? src.customTransSr : 44100.0;
+        customTonalSampleRate = (src.customTonalSr > 0.0) ? src.customTonalSr : 44100.0;
+        customLayerSampleRate = (src.customLayerSr > 0.0) ? src.customLayerSr : 44100.0;
+        for (int i = 0; i < 4; ++i)
+        {
+            lastLoadedFiles[i]   = src.lastFiles[i];
+            customSampleNames[i] = src.customNames[i];
+        }
+        copyBuf(rawInputBuffer,    src.rawBuf);
+        copyBuf(inputBufferThread, src.rawBuf);
+        copyBuf(transBufferUI,     src.transBuf);
+        copyBuf(transBufferThread, src.transBuf);
+        copyBuf(tonalBufferUI,     src.tonalBuf);
+        copyBuf(tonalBufferThread, src.tonalBuf);
+        copyBuf(customTransBuffer, src.customTransBuf);
+        copyBuf(customTonalBuffer, src.customTonalBuf);
+        copyBuf(customLayerBuffer, src.customLayerBuf);
+
+        pendingPitchBakeMask.store(0u, std::memory_order_release);
+        cancelPitchBakeMask.store(0x7u, std::memory_order_release);
+        pitchBakeFinished.store(false, std::memory_order_release);
+        invalidateLanePitchBakeLocked(1);
+        invalidateLanePitchBakeLocked(2);
+        invalidateLanePitchBakeLocked(3);
+
+        if (customTransBuffer.getNumSamples() > 0)
+            customTransientReplacer.loadSample(customTransBuffer, customTransSampleRate);
+        else
+            customTransientReplacer.clearSample();
+
+        if (customTonalBuffer.getNumSamples() > 0)
+            customTonalReplacer.loadSample(customTonalBuffer, customTonalSampleRate);
+        else
+            customTonalReplacer.clearSample();
+
+        if (customLayerBuffer.getNumSamples() > 0)
+            customLayerReplacer.loadSample(customLayerBuffer, customLayerSampleRate);
+        else
+            customLayerReplacer.clearSample();
+    }
+
     for (int l = 0; l < 4; ++l)
     {
         setOffsetsFromUI(l, src.startMs[l], src.endMs[l], false);
         setFadeFromUI(l, src.fadeInMs[l], src.fadeOutMs[l], src.fadeInTen[l], src.fadeOutTen[l], false);
     }
     currentSoloMode.store(src.soloMode, std::memory_order_release);
+    for (int i = 0; i < 3; ++i)
+        laneLocked[i].store(src.locked[i], std::memory_order_release);
 
+    lastSeparatedMode = static_cast<SeparationMode>(src.lastSepMode);
+    lastSeparatedModeAtomic.store(src.lastSepMode, std::memory_order_release);
+
+    separationGeneration.fetch_add(1, std::memory_order_release);
     fxLayoutRevision.fetch_add(1, std::memory_order_release);
     synchronizePoolParameters();
     updateActiveSampleData();
@@ -4151,17 +4249,25 @@ void AnatomyAudioProcessor::applyABSnapshot(const ABSnapshot& src)
 
 void AnatomyAudioProcessor::initABSnapshotsIfNeeded()
 {
-    if (!abSnapshots[0].valid) captureABSnapshot(abSnapshots[0]);
-    if (!abSnapshots[1].valid) captureABSnapshot(abSnapshots[1]);
+    if (!abSnapshots[activeABSlot].valid)
+        captureABSnapshot(abSnapshots[activeABSlot]);
 }
 
 void AnatomyAudioProcessor::switchABSlot(int targetSlot)
 {
     const int target = juce::jlimit(0, 1, targetSlot);
-    initABSnapshotsIfNeeded();
     if (target == activeABSlot) return;
 
+    // 現在のスロットに最新状態 (音源含む) を保存
     captureABSnapshot(abSnapshots[activeABSlot]);
+    // 初回切替時のみ反対スロットが空なら現在の A を複製して開始し、以降の変更は完全独立
+    if (!abSnapshots[target].valid)
+    {
+        captureABSnapshot(abSnapshots[target]);
+        activeABSlot = target;
+        return;
+    }
+
     activeABSlot = target;
     applyABSnapshot(abSnapshots[activeABSlot]);
 }
@@ -4170,9 +4276,48 @@ void AnatomyAudioProcessor::copyABSlot(int srcSlot, int dstSlot)
 {
     const int s = juce::jlimit(0, 1, srcSlot);
     const int d = juce::jlimit(0, 1, dstSlot);
-    initABSnapshotsIfNeeded();
     captureABSnapshot(abSnapshots[activeABSlot]);
-    abSnapshots[d] = abSnapshots[s];
+    if (!abSnapshots[s].valid) return;
+    captureABSnapshot(abSnapshots[d]);
+    if (s != activeABSlot)
+    {
+        // s から d へ全フィールド (バッファ含む) をコピー
+        abSnapshots[d].valid = abSnapshots[s].valid;
+        abSnapshots[d].apvtsState = abSnapshots[s].apvtsState.createCopy();
+        for (int r = 0; r < 4; ++r) abSnapshots[d].effectOrders[r] = abSnapshots[s].effectOrders[r];
+        std::memcpy(abSnapshots[d].effectActive, abSnapshots[s].effectActive, sizeof(abSnapshots[d].effectActive));
+        abSnapshots[d].slotLayout = abSnapshots[s].slotLayout;
+        std::memcpy(abSnapshots[d].startMs, abSnapshots[s].startMs, sizeof(abSnapshots[d].startMs));
+        std::memcpy(abSnapshots[d].endMs, abSnapshots[s].endMs, sizeof(abSnapshots[d].endMs));
+        std::memcpy(abSnapshots[d].fadeInMs, abSnapshots[s].fadeInMs, sizeof(abSnapshots[d].fadeInMs));
+        std::memcpy(abSnapshots[d].fadeOutMs, abSnapshots[s].fadeOutMs, sizeof(abSnapshots[d].fadeOutMs));
+        std::memcpy(abSnapshots[d].fadeInTen, abSnapshots[s].fadeInTen, sizeof(abSnapshots[d].fadeInTen));
+        std::memcpy(abSnapshots[d].fadeOutTen, abSnapshots[s].fadeOutTen, sizeof(abSnapshots[d].fadeOutTen));
+        abSnapshots[d].soloMode = abSnapshots[s].soloMode;
+        std::memcpy(abSnapshots[d].locked, abSnapshots[s].locked, sizeof(abSnapshots[d].locked));
+        abSnapshots[d].lastSepMode = abSnapshots[s].lastSepMode;
+        abSnapshots[d].fileSr = abSnapshots[s].fileSr;
+        abSnapshots[d].customTransSr = abSnapshots[s].customTransSr;
+        abSnapshots[d].customTonalSr = abSnapshots[s].customTonalSr;
+        abSnapshots[d].customLayerSr = abSnapshots[s].customLayerSr;
+        for (int i = 0; i < 4; ++i)
+        {
+            abSnapshots[d].lastFiles[i] = abSnapshots[s].lastFiles[i];
+            abSnapshots[d].customNames[i] = abSnapshots[s].customNames[i];
+        }
+        auto copyBuf = [](juce::AudioBuffer<float>& dest, const juce::AudioBuffer<float>& from) {
+            if (from.getNumSamples() > 0 && from.getNumChannels() > 0) dest.makeCopyOf(from);
+            else dest.setSize(0, 0);
+        };
+        copyBuf(abSnapshots[d].rawBuf,         abSnapshots[s].rawBuf);
+        copyBuf(abSnapshots[d].transBuf,       abSnapshots[s].transBuf);
+        copyBuf(abSnapshots[d].tonalBuf,       abSnapshots[s].tonalBuf);
+        copyBuf(abSnapshots[d].customTransBuf, abSnapshots[s].customTransBuf);
+        copyBuf(abSnapshots[d].customTonalBuf, abSnapshots[s].customTonalBuf);
+        copyBuf(abSnapshots[d].customLayerBuf, abSnapshots[s].customLayerBuf);
+        if (d == activeABSlot)
+            applyABSnapshot(abSnapshots[activeABSlot]);
+    }
 }
 
 bool AnatomyAudioProcessor::savePresetToFile(const juce::File& file, bool embedAudio)

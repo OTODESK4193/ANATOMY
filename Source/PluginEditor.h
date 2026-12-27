@@ -24,6 +24,7 @@
 #include "UI/LayerLaneView.h"
 #include "UI/SeparationBar.h"
 #include "UI/SampleBrowserOverlay.h"
+#include "UI/PresetBrowserOverlay.h"
 #include "UI/ExpandedWaveformOverlay.h"
 #include "UI/FxRackView.h"
 #include <memory>
@@ -123,6 +124,9 @@ private:
 
     // --- 独自スマートサンプルブラウザ (最前面オーバーレイ) ---
     SampleBrowserOverlay sampleBrowser;
+
+    // --- 独自プリセットブラウザ (最前面オーバーレイ) ---
+    PresetBrowserOverlay presetBrowser;
 
     // --- 拡大波形エディタ (最前面オーバーレイ) ---
     ExpandedWaveformOverlay expandedWaveform;
