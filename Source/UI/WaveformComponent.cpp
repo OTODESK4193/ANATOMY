@@ -500,30 +500,31 @@ void WaveformComponent::renderWaveformCache(float scaleFactor)
                     lowerOutline.lineTo(xLog, yBtm);
                 }
 
-                const float colW = std::max(0.6f, invScale);
+                const float colW = std::max(1.15f, invScale * 1.15f);
+                const bool light = AnatomyColors::isLight;
                 if (yTrans > 0.35f)
                 {
-                    g.setColour(AnatomyColors::accentTransient.withAlpha(0.88f));
+                    g.setColour(AnatomyColors::accentTransient.withAlpha(light ? 0.90f : 0.96f));
                     g.fillRect(xLog, mid - yTrans, colW, yTrans * 2.0f);
                 }
                 if (yLayer > 0.35f)
                 {
-                    g.setColour(AnatomyColors::peach.withAlpha(0.85f));
+                    g.setColour(AnatomyColors::peach.withAlpha(light ? 0.88f : 0.94f));
                     g.fillRect(xLog, mid - (yTrans + yLayer), colW, yLayer);
                     g.fillRect(xLog, mid + yTrans, colW, yLayer);
                 }
                 const float yInner = yTrans + yLayer;
-                g.setColour(AnatomyColors::accentTonal.withAlpha(0.75f));
+                g.setColour(AnatomyColors::accentTonal.withAlpha(light ? 0.86f : 0.92f));
                 if (yTop < mid - yInner)
                     g.fillRect(xLog, yTop, colW, (mid - yInner) - yTop);
                 if (yBtm > mid + yInner)
                     g.fillRect(xLog, mid + yInner, colW, yBtm - (mid + yInner));
             }
 
-            // 外郭の繊細なクリスプ輪郭線
-            g.setColour(AnatomyColors::text.withAlpha(0.28f));
-            g.strokePath(upperOutline, juce::PathStrokeType(0.85f));
-            g.strokePath(lowerOutline, juce::PathStrokeType(0.85f));
+            // 外郭の鮮明クリスプ輪郭線 (Direct2D 細線消失を防止)
+            g.setColour(AnatomyColors::text.withAlpha(AnatomyColors::isLight ? 0.62f : 0.72f));
+            g.strokePath(upperOutline, juce::PathStrokeType(1.15f));
+            g.strokePath(lowerOutline, juce::PathStrokeType(1.15f));
         }
         else
         {
@@ -597,24 +598,27 @@ void WaveformComponent::renderWaveformCache(float scaleFactor)
             peakPoly.closeSubPath();
             rmsPoly.closeSubPath();
 
-            // Peak 塗り
-            juce::ColourGradient peakGrad(waveColour.withAlpha(0.42f), 0.0f, 0.0f,
-                                          waveColour.withAlpha(0.42f), 0.0f, fh, false);
-            peakGrad.addColour(0.5, waveColour.withAlpha(0.18f));
+            // Peak 塗り (全テーマ高コントラスト・薄さ解消)
+            const bool light = AnatomyColors::isLight;
+            const juce::Colour peakCol = light ? waveColour.darker(0.08f) : waveColour.brighter(0.18f);
+            juce::ColourGradient peakGrad(peakCol.withAlpha(light ? 0.38f : 0.60f), 0.0f, 0.0f,
+                                          peakCol.withAlpha(light ? 0.38f : 0.60f), 0.0f, fh, false);
+            peakGrad.addColour(0.5, peakCol.withAlpha(light ? 0.24f : 0.38f));
             g.setGradientFill(peakGrad);
             g.fillPath(peakPoly);
 
             // 2. RMS コア塗り (音の密度・エネルギー芯)
-            juce::ColourGradient rmsGrad(waveColour.brighter(0.18f).withAlpha(0.68f), 0.0f, mid - ampScale * 0.5f,
-                                         waveColour.brighter(0.18f).withAlpha(0.68f), 0.0f, mid + ampScale * 0.5f, false);
-            rmsGrad.addColour(0.5, waveColour.brighter(0.35f).withAlpha(0.84f));
+            const juce::Colour rmsCol = light ? waveColour.darker(0.14f) : waveColour.brighter(0.32f);
+            juce::ColourGradient rmsGrad(rmsCol.withAlpha(light ? 0.80f : 0.90f), 0.0f, mid - ampScale * 0.5f,
+                                         rmsCol.withAlpha(light ? 0.80f : 0.90f), 0.0f, mid + ampScale * 0.5f, false);
+            rmsGrad.addColour(0.5, (light ? waveColour.darker(0.20f) : waveColour.brighter(0.45f)).withAlpha(light ? 0.92f : 0.98f));
             g.setGradientFill(rmsGrad);
             g.fillPath(rmsPoly);
 
-            // 3. クリスプ 1px 上下輪郭線 (計測器シャープネス)
-            g.setColour(waveColour.brighter(0.25f).withAlpha(0.95f));
-            g.strokePath(upperEdge, juce::PathStrokeType(1.05f));
-            g.strokePath(lowerEdge, juce::PathStrokeType(1.05f));
+            // 3. クリスプ上下輪郭線 (暗背景・明背景ともにくっきり)
+            g.setColour(light ? waveColour.darker(0.22f) : waveColour.brighter(0.42f));
+            g.strokePath(upperEdge, juce::PathStrokeType(1.30f));
+            g.strokePath(lowerEdge, juce::PathStrokeType(1.30f));
         }
     }
     else
@@ -671,14 +675,14 @@ void WaveformComponent::renderWaveformCache(float scaleFactor)
             fillPath.lineTo(lastX, mid);
             fillPath.closeSubPath();
 
-            g.setColour(waveColour.withAlpha(0.14f));
+            g.setColour(waveColour.withAlpha(AnatomyColors::isLight ? 0.16f : 0.22f));
             g.fillPath(fillPath);
 
-            g.setColour(waveColour.withAlpha(0.28f));
+            g.setColour(waveColour.withAlpha(AnatomyColors::isLight ? 0.22f : 0.34f));
             g.strokePath(curvePath, juce::PathStrokeType(3.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-            g.setColour(waveColour.brighter(0.20f));
-            g.strokePath(curvePath, juce::PathStrokeType(1.45f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour(AnatomyColors::emphasisColour(waveColour, 0.24f));
+            g.strokePath(curvePath, juce::PathStrokeType(1.55f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
 
         // 離散サンプル点ドット (十分に疎なときのみ描画)
@@ -693,7 +697,7 @@ void WaveformComponent::renderWaveformCache(float scaleFactor)
                 {
                     g.setColour(waveColour);
                     g.fillEllipse(sx - 2.2f, sy - 2.2f, 4.4f, 4.4f);
-                    g.setColour(juce::Colours::white.withAlpha(0.92f));
+                    g.setColour((AnatomyColors::isLight ? AnatomyColors::scopeBg : juce::Colours::white).withAlpha(0.94f));
                     g.fillEllipse(sx - 0.9f, sy - 0.9f, 1.8f, 1.8f);
                 }
             }
@@ -701,6 +705,47 @@ void WaveformComponent::renderWaveformCache(float scaleFactor)
     }
 
     needsWaveformCacheUpdate = false;
+}
+
+void WaveformComponent::setZoomFactor(float newZoom)
+{
+    const juce::ScopedLock sl(renderLock);
+    const int numSamples = internalBuffer.getNumSamples();
+    if (numSamples <= 0 || sampleRate <= 0.0) return;
+
+    const double totalMs = (static_cast<double>(numSamples) / sampleRate) * 1000.0;
+    const double oldVisMs = totalMs / static_cast<double>(zoomLevel);
+    const double centerMs = static_cast<double>(viewOffsetMs) + oldVisMs * 0.5;
+
+    zoomLevel = juce::jlimit(zoomMin, zoomMax, newZoom);
+    if (zoomLevel <= 1.01f)
+    {
+        zoomLevel = 1.0f;
+        viewOffsetMs = 0.0f;
+    }
+    else
+    {
+        const double newVisMs = totalMs / static_cast<double>(zoomLevel);
+        viewOffsetMs = static_cast<float>(juce::jlimit(0.0, std::max(0.0, totalMs - newVisMs), centerMs - newVisMs * 0.5));
+    }
+    needsWaveformCacheUpdate = true;
+    repaint();
+}
+
+void WaveformComponent::resetZoom()
+{
+    const juce::ScopedLock sl(renderLock);
+    zoomLevel = 1.0f;
+    viewOffsetMs = 0.0f;
+    needsWaveformCacheUpdate = true;
+    repaint();
+}
+
+void WaveformComponent::fitContent()
+{
+    const juce::ScopedLock sl(renderLock);
+    autoFitToContent();
+    repaint();
 }
 
 void WaveformComponent::paint(juce::Graphics& g)
@@ -711,32 +756,10 @@ void WaveformComponent::paint(juce::Graphics& g)
     const float w = bounds.getWidth();
     const float h = bounds.getHeight();
     const float mid = h * 0.5f;
-    const float ampScale = std::max(4.0f, mid - 5.0f);
     const juce::Colour laneAccent = getLaneAccentColour();
 
-    // 1. リセスド・オシロスコープ槽背景
+    // 1. リセスド・オシロスコープ槽背景 (横線は一切描画しないクリーン表示)
     AnatomyDraw::drawRecessedWell(g, bounds, 5.0f);
-
-    // 2. dB アンプグリッド (0, ±6dB, ±12dB)
-    const float y6Top  = mid - 0.50f * ampScale;
-    const float y6Btm  = mid + 0.50f * ampScale;
-    const float y12Top = mid - 0.25f * ampScale;
-    const float y12Btm = mid + 0.25f * ampScale;
-
-    g.setColour(AnatomyColors::grid.withAlpha(0.45f));
-    g.drawHorizontalLine(static_cast<int>(y12Top), 2.0f, w - 2.0f);
-    g.drawHorizontalLine(static_cast<int>(y12Btm), 2.0f, w - 2.0f);
-
-    g.setColour(AnatomyColors::grid.withAlpha(0.80f));
-    {
-        const float dash[2] = { 3.0f, 4.0f };
-        g.drawDashedLine(juce::Line<float>(2.0f, y6Top, w - 2.0f, y6Top), dash, 2, 0.75f);
-        g.drawDashedLine(juce::Line<float>(2.0f, y6Btm, w - 2.0f, y6Btm), dash, 2, 0.75f);
-    }
-
-    // 中心ゼロライン
-    g.setColour(AnatomyColors::text.withAlpha(0.14f));
-    g.drawHorizontalLine(static_cast<int>(mid), 2.0f, w - 2.0f);
 
     const int numSamples = internalBuffer.getNumSamples();
     const int numChannels = internalBuffer.getNumChannels();
@@ -744,7 +767,7 @@ void WaveformComponent::paint(juce::Graphics& g)
     {
         AnatomyDraw::drawCornerReticles(g, bounds.reduced(5.0f), laneAccent.withAlpha(0.28f), 6.0f);
         g.setColour(AnatomyColors::textDim.withAlpha(0.55f));
-        g.setFont(AnatomyColors::monoFont(10.5f, false));
+        g.setFont(AnatomyColors::monoFont(expandedMode ? 12.0f : 10.5f, false));
         const juce::String emptyMsg = (laneIndex == 0)
             ? "DROP AUDIO SAMPLE  |  WAV / AIFF / FLAC / MP3"
             : "NO SIGNAL  -  DROP SAMPLE OR BROWSE";
@@ -758,35 +781,26 @@ void WaveformComponent::paint(juce::Graphics& g)
     const double totalMs = (static_cast<double>(numSamples) / sampleRate) * 1000.0;
     const double visibleMs = (zoomLevel > 0.0f) ? totalMs / static_cast<double>(zoomLevel) : totalMs;
 
-    // 3. 動的タイムルーラー (ズーム倍率に連動した ms グリッド線)
+    // 2. 動的タイムルーラー (ズーム倍率に連動した繊細な縦 ms グリッド線 — 横線なし)
     const double stepMs = chooseNiceTimeStepMs(visibleMs, w);
     const double firstTickMs = std::ceil(static_cast<double>(viewOffsetMs) / stepMs) * stepMs;
     const float rulerY = (zoomLevel > 1.05f) ? (h - 17.5f) : (h - 11.5f);
 
-    g.setFont(AnatomyColors::monoFont(8.0f, false));
+    g.setFont(AnatomyColors::monoFont(expandedMode ? 9.0f : 8.0f, false));
     for (double tMs = firstTickMs; tMs <= static_cast<double>(viewOffsetMs) + visibleMs + stepMs * 0.1; tMs += stepMs)
     {
         const float gx = getXFromMs(static_cast<float>(tMs));
         if (gx < 2.0f || gx > w - 2.0f) continue;
 
-        g.setColour(AnatomyColors::grid.withAlpha(0.65f));
+        g.setColour(AnatomyColors::text.withAlpha(0.08f));
         g.drawVerticalLine(static_cast<int>(std::round(gx)), 2.0f, h - 2.0f);
 
         if (gx < w - 38.0f && gx > 24.0f)
         {
-            g.setColour(AnatomyColors::textDim.withAlpha(0.52f));
-            g.drawText(formatRulerMs(tMs), static_cast<int>(gx) + 2, static_cast<int>(rulerY), 44, 10,
+            g.setColour(AnatomyColors::textDim.withAlpha(0.56f));
+            g.drawText(formatRulerMs(tMs), static_cast<int>(gx) + 2, static_cast<int>(rulerY), 48, 10,
                        juce::Justification::centredLeft, false);
         }
-    }
-
-    // 左端 dB 刻印
-    if (h >= 72.0f)
-    {
-        g.setFont(AnatomyColors::monoFont(7.6f, false));
-        g.setColour(AnatomyColors::textDim.withAlpha(0.42f));
-        g.drawText("-6", 4, static_cast<int>(y6Top) - 5, 18, 10, juce::Justification::centredLeft, false);
-        g.drawText("0",  4, static_cast<int>(mid) - 5, 12, 10, juce::Justification::centredLeft, false);
     }
 
     // 4. HiDPI 物理ピクセル解像度波形キャッシュ描画
@@ -815,8 +829,9 @@ void WaveformComponent::paint(juce::Graphics& g)
         const float endX = getXFromMs(endOffsetMs);
         const float drawEndX = std::min(w - 2.0f, endX);
 
-        // 範囲外ダークマスク
-        g.setColour(juce::Colours::black.withAlpha(0.62f));
+        // 範囲外トリムマスク (ライト/ダーク両対応)
+        g.setColour(AnatomyColors::isLight ? AnatomyColors::bg.darker(0.32f).withAlpha(0.46f)
+                                           : juce::Colours::black.withAlpha(0.62f));
         if (startX > 0.0f) g.fillRect(0.0f, 0.0f, std::min(w, startX), h);
         if (endX < w)      g.fillRect(std::max(0.0f, endX), 0.0f, w - std::max(0.0f, endX), h);
 
@@ -863,7 +878,7 @@ void WaveformComponent::paint(juce::Graphics& g)
                 g.fillEllipse(fInEndX - 5.0f, mid - 5.0f, 10.0f, 10.0f);
                 g.setColour(AnatomyColors::peach);
                 g.drawEllipse(fInEndX - 4.2f, mid - 4.2f, 8.4f, 8.4f, 1.5f);
-                g.setColour(juce::Colours::white);
+                g.setColour(AnatomyColors::isLight ? AnatomyColors::text : juce::Colours::white);
                 g.fillEllipse(fInEndX - 1.8f, mid - 1.8f, 3.6f, 3.6f);
             }
         }
@@ -873,7 +888,7 @@ void WaveformComponent::paint(juce::Graphics& g)
             g.fillEllipse(startX + 1.5f, mid - 4.8f, 9.6f, 9.6f);
             g.setColour(AnatomyColors::peach.withAlpha(0.85f));
             g.drawEllipse(startX + 2.3f, mid - 4.0f, 8.0f, 8.0f, 1.3f);
-            g.setColour(juce::Colours::white);
+            g.setColour(AnatomyColors::isLight ? AnatomyColors::text : juce::Colours::white);
             g.fillEllipse(startX + 4.8f, mid - 1.5f, 3.0f, 3.0f);
         }
 
@@ -918,7 +933,7 @@ void WaveformComponent::paint(juce::Graphics& g)
                 g.fillEllipse(fOutStartX - 5.0f, mid - 5.0f, 10.0f, 10.0f);
                 g.setColour(AnatomyColors::rose);
                 g.drawEllipse(fOutStartX - 4.2f, mid - 4.2f, 8.4f, 8.4f, 1.5f);
-                g.setColour(juce::Colours::white);
+                g.setColour(AnatomyColors::isLight ? AnatomyColors::text : juce::Colours::white);
                 g.fillEllipse(fOutStartX - 1.8f, mid - 1.8f, 3.6f, 3.6f);
             }
         }
@@ -928,15 +943,17 @@ void WaveformComponent::paint(juce::Graphics& g)
             g.fillEllipse(drawEndX - 11.1f, mid - 4.8f, 9.6f, 9.6f);
             g.setColour(AnatomyColors::rose.withAlpha(0.85f));
             g.drawEllipse(drawEndX - 10.3f, mid - 4.0f, 8.0f, 8.0f, 1.3f);
-            g.setColour(juce::Colours::white);
+            g.setColour(AnatomyColors::isLight ? AnatomyColors::text : juce::Colours::white);
             g.fillEllipse(drawEndX - 7.8f, mid - 1.5f, 3.0f, 3.0f);
         }
 
         // ── START マーカー ──
+        const juce::Colour markerInk = AnatomyColors::isLight ? AnatomyColors::text : juce::Colours::white;
+        const juce::Colour markerOutline = AnatomyColors::isLight ? AnatomyColors::scopeBg.withAlpha(0.85f) : juce::Colours::black.withAlpha(0.65f);
         if (startX >= -5.0f && startX <= w + 5.0f)
         {
             const bool activeDrag = (currentDragMode == DragMode::StartMarker);
-            g.setColour(activeDrag ? laneAccent : juce::Colours::white.withAlpha(0.68f));
+            g.setColour(activeDrag ? laneAccent : markerInk.withAlpha(0.76f));
             g.drawLine(startX, 11.0f, startX, h, activeDrag ? 1.5f : 1.0f);
 
             juce::Path tri;
@@ -945,9 +962,9 @@ void WaveformComponent::paint(juce::Graphics& g)
             tri.lineTo(startX, 11.0f);
             tri.closeSubPath();
 
-            g.setColour(juce::Colours::black.withAlpha(0.65f));
+            g.setColour(markerOutline);
             g.strokePath(tri, juce::PathStrokeType(2.2f));
-            g.setColour(activeDrag ? laneAccent : juce::Colours::white);
+            g.setColour(activeDrag ? laneAccent : markerInk);
             g.fillPath(tri);
 
             if (isSnappedToZeroCrossing && activeDrag)
@@ -961,7 +978,7 @@ void WaveformComponent::paint(juce::Graphics& g)
         if (drawEndX >= -5.0f && drawEndX <= w + 5.0f)
         {
             const bool activeDrag = (currentDragMode == DragMode::EndMarker);
-            g.setColour(activeDrag ? laneAccent : juce::Colours::white.withAlpha(0.68f));
+            g.setColour(activeDrag ? laneAccent : markerInk.withAlpha(0.76f));
             g.drawLine(drawEndX, 11.0f, drawEndX, h, activeDrag ? 1.5f : 1.0f);
 
             juce::Path tri;
@@ -970,9 +987,9 @@ void WaveformComponent::paint(juce::Graphics& g)
             tri.lineTo(drawEndX, 11.0f);
             tri.closeSubPath();
 
-            g.setColour(juce::Colours::black.withAlpha(0.65f));
+            g.setColour(markerOutline);
             g.strokePath(tri, juce::PathStrokeType(2.2f));
-            g.setColour(activeDrag ? laneAccent : juce::Colours::white);
+            g.setColour(activeDrag ? laneAccent : markerInk);
             g.fillPath(tri);
 
             if (isSnappedToZeroCrossing && activeDrag)
@@ -997,7 +1014,7 @@ void WaveformComponent::paint(juce::Graphics& g)
             g.fillRect(px - trailW, 1.0f, trailW, h - 2.0f);
 
             // コアレーザー線
-            g.setColour(juce::Colours::white.withAlpha(0.95f));
+            g.setColour((AnatomyColors::isLight ? AnatomyColors::text : juce::Colours::white).withAlpha(0.95f));
             g.drawLine(px, 1.0f, px, h - 1.0f, 1.4f);
 
             // 上端マーカー
@@ -1040,8 +1057,13 @@ void WaveformComponent::paint(juce::Graphics& g)
         {
             const float selLen = std::max(0.0f, endOffsetMs - startOffsetMs);
             hudText = "IN " + juce::String(startOffsetMs, 1) + "ms  OUT " + juce::String(endOffsetMs, 1)
-                    + "ms  LEN " + juce::String(selLen, 1) + "ms"
-                    + (isSnappedToZeroCrossing ? "  [ZC]" : "");
+                    + "ms  LEN " + juce::String(selLen, 1) + "ms";
+            if (currentDragMode == DragMode::StartMarker && dragAnchorFadeInActive)
+                hudText += "  FI " + juce::String(fadeInMs, 1) + "ms";
+            else if (currentDragMode == DragMode::EndMarker && dragAnchorFadeOutActive)
+                hudText += "  FO " + juce::String(fadeOutMs, 1) + "ms";
+            if (isSnappedToZeroCrossing)
+                hudText += "  [ZC]";
         }
         else if (currentDragMode == DragMode::FadeInHandle || currentDragMode == DragMode::FadeInTension)
         {
@@ -1054,7 +1076,7 @@ void WaveformComponent::paint(juce::Graphics& g)
                     + (fadeOutTension >= 0.0f ? "+" : "") + juce::String(fadeOutTension, 2);
         }
 
-        const float pillW = std::min(w - 16.0f, 250.0f);
+        const float pillW = std::min(w - 16.0f, 330.0f);
         const juce::Rectangle<float> pill((w - pillW) * 0.5f, 4.0f, pillW, 17.0f);
         g.setColour(AnatomyColors::scopeBg.withAlpha(0.92f));
         g.fillRoundedRectangle(pill, 3.5f);
@@ -1086,7 +1108,7 @@ void WaveformComponent::paint(juce::Graphics& g)
         g.drawRoundedRectangle(pill, 3.0f, 0.7f);
 
         g.setFont(AnatomyColors::monoFont(8.0f, false));
-        g.setColour(cachedPeakDbfs > -0.1f ? AnatomyColors::rose : AnatomyColors::textDim.brighter(0.18f));
+        g.setColour(cachedPeakDbfs > -0.1f ? AnatomyColors::rose : AnatomyColors::emphasisColour(AnatomyColors::textDim, 0.16f));
         g.drawFittedText(badge, pill.toNearestInt().reduced(4, 0), juce::Justification::centredRight, 1);
     }
 
@@ -1111,6 +1133,11 @@ void WaveformComponent::mouseExit(const juce::MouseEvent&)
 
 void WaveformComponent::mouseDown(const juce::MouseEvent& e)
 {
+    pointerDownPos = e.position;
+    pointerDownOnEmptyArea = false;
+    dragAnchorFadeInActive = false;
+    dragAnchorFadeOutActive = false;
+
     if (onFocusClicked)
         onFocusClicked();
 
@@ -1187,6 +1214,14 @@ void WaveformComponent::mouseDown(const juce::MouseEvent& e)
                 actualStartMs = getMsFromX(drawEndX);
             dragStartParamMs = actualStartMs;
             dragStartMouseXf = e.position.x;
+            dragStartFadeInMs = fadeInMs;
+            dragStartFadeOutMs = fadeOutMs;
+            // MITOSIS 準拠: End 移動時は FadeOut 開始位置を絶対時間上にアンカー固定 (FullMix含む全レーン対応)
+            if (fadeOutMs > 0.05f)
+            {
+                dragAnchorFadeOutActive = true;
+                dragAnchorFadeOutStartMs = static_cast<double>(endOffsetMs) - static_cast<double>(fadeOutMs);
+            }
             setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
         };
 
@@ -1195,6 +1230,14 @@ void WaveformComponent::mouseDown(const juce::MouseEvent& e)
             currentDragMode = DragMode::StartMarker;
             dragStartParamMs = startOffsetMs;
             dragStartMouseXf = e.position.x;
+            dragStartFadeInMs = fadeInMs;
+            dragStartFadeOutMs = fadeOutMs;
+            // MITOSIS 準拠: Start 移動時は FadeIn 終了位置を絶対時間上にアンカー固定 (FullMix含む全レーン対応)
+            if (fadeInMs > 0.05f)
+            {
+                dragAnchorFadeInActive = true;
+                dragAnchorFadeInEndMs = static_cast<double>(startOffsetMs) + static_cast<double>(fadeInMs);
+            }
             setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
         };
 
@@ -1284,6 +1327,9 @@ void WaveformComponent::mouseDown(const juce::MouseEvent& e)
         if (nearEnd)                                         { startEndMarkerDrag(); return; }
     }
 
+    // マーカー・ハンドル外の通常クリックは「ドラッグ距離が小さければ拡大ビューを開く」候補
+    pointerDownOnEmptyArea = true;
+
     if (zoomLevel > 1.01f)
     {
         currentDragMode = DragMode::ScrollWaveform;
@@ -1326,6 +1372,18 @@ void WaveformComponent::mouseDrag(const juce::MouseEvent& e)
 
         targetMs = juce::jlimit(0.0, maxAllowedMs, targetMs);
         startOffsetMs = static_cast<float>(targetMs);
+
+        // MITOSIS 準拠: Start マーカー移動に連動して FadeIn をアンカー相対調整 + ペア衝突解消 (全レーン対応)
+        {
+            const double newLenMs = std::max(0.0, static_cast<double>(endOffsetMs) - static_cast<double>(startOffsetMs));
+            if (dragAnchorFadeInActive)
+                fadeInMs = static_cast<float>(juce::jlimit(0.0, newLenMs, dragAnchorFadeInEndMs - static_cast<double>(startOffsetMs)));
+            else
+                fadeInMs = static_cast<float>(juce::jlimit(0.0, newLenMs, static_cast<double>(fadeInMs)));
+            fadeOutMs = static_cast<float>(juce::jlimit(0.0, std::max(0.0, newLenMs - static_cast<double>(fadeInMs)), static_cast<double>(fadeOutMs)));
+            updateFadeToProcessor(false);
+        }
+
         synchronizeToTargetSliders(startOffsetMs, endOffsetMs, false);
         repaint();
         break;
@@ -1350,6 +1408,18 @@ void WaveformComponent::mouseDrag(const juce::MouseEvent& e)
 
         targetMs = juce::jlimit(minAllowedMs, totalMs, targetMs);
         endOffsetMs = static_cast<float>(targetMs);
+
+        // MITOSIS 準拠: End マーカー移動に連動して FadeOut をアンカー相対調整 + ペア衝突解消 (全レーン対応)
+        {
+            const double newLenMs = std::max(0.0, static_cast<double>(endOffsetMs) - static_cast<double>(startOffsetMs));
+            if (dragAnchorFadeOutActive)
+                fadeOutMs = static_cast<float>(juce::jlimit(0.0, newLenMs, static_cast<double>(endOffsetMs) - dragAnchorFadeOutStartMs));
+            else
+                fadeOutMs = static_cast<float>(juce::jlimit(0.0, newLenMs, static_cast<double>(fadeOutMs)));
+            fadeInMs = static_cast<float>(juce::jlimit(0.0, std::max(0.0, newLenMs - static_cast<double>(fadeOutMs)), static_cast<double>(fadeInMs)));
+            updateFadeToProcessor(false);
+        }
+
         synchronizeToTargetSliders(startOffsetMs, endOffsetMs, false);
         repaint();
         break;
@@ -1358,8 +1428,10 @@ void WaveformComponent::mouseDrag(const juce::MouseEvent& e)
     {
         setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
         double deltaMs = static_cast<double>(e.position.x - dragStartMouseXf) * msPerPixel;
-        float maxFade = std::max(0.0f, (endOffsetMs - startOffsetMs) * 0.95f);
-        fadeInMs = juce::jlimit(0.0f, maxFade, static_cast<float>(dragStartParamMs + deltaMs));
+        const float lenMs = std::max(0.0f, endOffsetMs - startOffsetMs);
+        fadeInMs = juce::jlimit(0.0f, lenMs, static_cast<float>(dragStartParamMs + deltaMs));
+        // MITOSIS resolveFadePairAfterInEdit 準拠
+        fadeOutMs = juce::jlimit(0.0f, std::max(0.0f, lenMs - fadeInMs), fadeOutMs);
         updateFadeToProcessor(false);
         repaint();
         break;
@@ -1368,8 +1440,10 @@ void WaveformComponent::mouseDrag(const juce::MouseEvent& e)
     {
         setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
         double deltaMs = static_cast<double>(dragStartMouseXf - e.position.x) * msPerPixel;
-        float maxFade = std::max(0.0f, (endOffsetMs - startOffsetMs) * 0.95f);
-        fadeOutMs = juce::jlimit(0.0f, maxFade, static_cast<float>(dragStartParamMs + deltaMs));
+        const float lenMs = std::max(0.0f, endOffsetMs - startOffsetMs);
+        fadeOutMs = juce::jlimit(0.0f, lenMs, static_cast<float>(dragStartParamMs + deltaMs));
+        // MITOSIS resolveFadePairAfterOutEdit 準拠
+        fadeInMs = juce::jlimit(0.0f, std::max(0.0f, lenMs - fadeOutMs), fadeInMs);
         updateFadeToProcessor(false);
         repaint();
         break;
@@ -1394,11 +1468,14 @@ void WaveformComponent::mouseDrag(const juce::MouseEvent& e)
     }
     case DragMode::ScrollWaveform:
     {
-        float dx = dragStartPos.x - static_cast<float>(e.x);
-        viewOffsetMs = static_cast<float>(juce::jlimit(0.0, std::max(0.0, totalMs - visibleMs),
-            static_cast<double>(dragStartViewOffsetMs) + static_cast<double>(dx) * msPerPixel));
-        needsWaveformCacheUpdate = true;
-        repaint();
+        if (e.position.getDistanceFrom(pointerDownPos) > 4.0f)
+        {
+            float dx = dragStartPos.x - static_cast<float>(e.x);
+            viewOffsetMs = static_cast<float>(juce::jlimit(0.0, std::max(0.0, totalMs - visibleMs),
+                static_cast<double>(dragStartViewOffsetMs) + static_cast<double>(dx) * msPerPixel));
+            needsWaveformCacheUpdate = true;
+            repaint();
+        }
         break;
     }
     case DragMode::ScrollBarThumb:
@@ -1416,14 +1493,25 @@ void WaveformComponent::mouseDrag(const juce::MouseEvent& e)
     }
 }
 
-void WaveformComponent::mouseUp(const juce::MouseEvent&)
+void WaveformComponent::mouseUp(const juce::MouseEvent& e)
 {
+    bool shouldExpand = false;
+    if (pointerDownOnEmptyArea && !e.mods.isRightButtonDown()
+        && e.position.getDistanceFrom(pointerDownPos) <= 4.0f
+        && onExpandRequested != nullptr)
+    {
+        shouldExpand = true;
+    }
+
     if (currentDragMode == DragMode::StartMarker || currentDragMode == DragMode::EndMarker)
     {
         bool hasChanged = (currentDragMode == DragMode::StartMarker)
             ? (std::abs(startOffsetMs - static_cast<float>(dragStartParamMs)) > 0.001f)
             : (std::abs(endOffsetMs - static_cast<float>(dragStartParamMs)) > 0.001f);
-        synchronizeToTargetSliders(startOffsetMs, endOffsetMs, hasChanged);
+        bool fadeChanged = (std::abs(fadeInMs - dragStartFadeInMs) > 0.001f || std::abs(fadeOutMs - dragStartFadeOutMs) > 0.001f);
+        if (fadeChanged)
+            updateFadeToProcessor(false);
+        synchronizeToTargetSliders(startOffsetMs, endOffsetMs, hasChanged || fadeChanged);
     }
     else if (currentDragMode == DragMode::FadeInHandle || currentDragMode == DragMode::FadeOutHandle ||
              currentDragMode == DragMode::FadeInTension || currentDragMode == DragMode::FadeOutTension)
@@ -1436,10 +1524,22 @@ void WaveformComponent::mouseUp(const juce::MouseEvent&)
         updateFadeToProcessor(hasChanged);
     }
 
+    pointerDownOnEmptyArea = false;
+    dragAnchorFadeInActive = false;
+    dragAnchorFadeOutActive = false;
     currentDragMode = DragMode::None;
     isSnappedToZeroCrossing = false;
     setMouseCursor(juce::MouseCursor::NormalCursor);
     repaint();
+
+    if (shouldExpand)
+    {
+        juce::Component::SafePointer<WaveformComponent> safeThis(this);
+        juce::MessageManager::callAsync([safeThis] {
+            if (safeThis != nullptr && safeThis->onExpandRequested != nullptr)
+                safeThis->onExpandRequested();
+        });
+    }
 }
 
 void WaveformComponent::mouseMove(const juce::MouseEvent& e)
@@ -1595,7 +1695,7 @@ void WaveformComponent::synchronizeToTargetSliders(float startMs, float endMs, b
 
 void WaveformComponent::updateFadeToProcessor(bool triggerOfflineRender)
 {
-    if (processor == nullptr || laneIndex == 0) return;
+    if (processor == nullptr) return;
     processor->setFadeFromUI(laneIndex, fadeInMs, fadeOutMs, fadeInTension, fadeOutTension, triggerOfflineRender);
     if (onFadeChanged)
         onFadeChanged(fadeInMs, fadeOutMs, fadeInTension, fadeOutTension);

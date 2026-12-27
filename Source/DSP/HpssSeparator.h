@@ -7,7 +7,8 @@
 enum class SeparationMode : int
 {
     TimeDomain = 0, // Classic cos^2 crossfade (time-domain only)
-    Hybrid4D   = 1  // 4-axis (Time / Freq / Dynamics / Phase) multi-scale cascade
+    Hybrid4D   = 1, // 4-axis (Time / Freq / Dynamics / Phase) multi-scale cascade
+    Sampler    = 2  // Chromatic Sampler mode (Repitch / Stretch + curved ADSR)
 };
 
 struct SeparationParams

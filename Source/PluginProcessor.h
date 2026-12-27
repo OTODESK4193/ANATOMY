@@ -9,6 +9,7 @@
 #include <vector>
 #include "DSP/HpssSeparator.h"
 #include "DSP/PitchShiftEngine.h"
+#include "DSP/SamplerAdsr.h"
 #include "DSP/SampleFolderManager.h"
 #include "DSP/AuditionPlayer.h"
 #include "DSP/SharedSampleData.h"
@@ -91,8 +92,19 @@ public:
     SeparationMode getSeparationMode() const noexcept
     {
         if (cachedSepMode != nullptr)
-            return (cachedSepMode->load(std::memory_order_relaxed) >= 0.5f) ? SeparationMode::Hybrid4D : SeparationMode::TimeDomain;
-        return SeparationMode::TimeDomain;
+        {
+            const int idx = juce::roundToInt(cachedSepMode->load(std::memory_order_relaxed));
+            if (idx == 2) return SeparationMode::Sampler;
+            return (idx == 1) ? SeparationMode::Hybrid4D : SeparationMode::TimeDomain;
+        }
+        return SeparationMode::Hybrid4D;
+    }
+
+    int getSamplerStretchMode() const noexcept
+    {
+        if (cachedSamplerMode != nullptr)
+            return juce::roundToInt(cachedSamplerMode->load(std::memory_order_relaxed));
+        return 0; // 0: Repitch, 1: Stretch
     }
 
     SeparationProfile getSeparationProfile() const noexcept { return separator.getLastProfile(); }
@@ -168,6 +180,10 @@ public:
 
     std::atomic<float> fullMixStartOffsetMs{ 0.0f };
     std::atomic<float> fullMixEndOffsetMs{ 0.0f };
+    std::atomic<float> fullMixFadeInMs{ 0.0f };
+    std::atomic<float> fullMixFadeOutMs{ 0.0f };
+    std::atomic<float> fullMixFadeInTension{ 0.0f };
+    std::atomic<float> fullMixFadeOutTension{ 0.0f };
     std::atomic<float> transStartOffsetMs{ 0.0f };
     std::atomic<float> transEndOffsetMs{ 0.0f };
     std::atomic<float> tonalStartOffsetMs{ 0.0f };
@@ -418,7 +434,28 @@ private:
     std::atomic<float>* cachedTransPitchMode = nullptr;
     std::atomic<float>* cachedTonalPitchMode = nullptr;
     std::atomic<float>* cachedLayerPitchMode = nullptr;
+    std::atomic<float>* cachedSamplerMode     = nullptr;
+    std::atomic<float>* cachedSamplerRootNote = nullptr;
+    std::atomic<float>* cachedSamplerAtk      = nullptr;
+    std::atomic<float>* cachedSamplerDec      = nullptr;
+    std::atomic<float>* cachedSamplerSus      = nullptr;
+    std::atomic<float>* cachedSamplerRel      = nullptr;
+    std::atomic<float>* cachedSamplerCurve    = nullptr;
     void initParamCache();
+
+    // --- サンプラーモード用 (Repitch / Signalsmith Stretch + ADSR) RT安全状態 ---
+    struct SamplerStretchImpl;
+    std::unique_ptr<SamplerStretchImpl> samplerStretch;
+    SamplerAdsr samplerAdsr;
+    bool samplerNeedPreroll = false;
+    bool samplerUsingStretch = false;
+    int samplerActiveLatency = 0;
+    float samplerCurrentSemi = 0.0f;
+    juce::AudioBuffer<float> samplerDryBuf;
+    juce::AudioBuffer<float> samplerWetBuf;
+    juce::AudioBuffer<float> samplerPrerollIn;
+    juce::AudioBuffer<float> samplerPrerollOut;
+    void resetSamplerStretchState(double hostSampleRate) noexcept;
 
     // --- Signalsmith Stretch 非同期ゼロレイテンシ・ピッチベイクワーカー ---
     struct LanePitchBakeState

@@ -64,9 +64,9 @@ FxSlotCard::FxSlotCard(AnatomyAudioProcessor& processor, int slotIndex,
     s2ToggleBtn.setButtonText("S2 ON");
     s2ToggleBtn.setClickingTogglesState(true);
     s2ToggleBtn.setColour(juce::TextButton::buttonOnColourId, AnatomyColors::babyBlue);
-    s2ToggleBtn.setColour(juce::TextButton::textColourOnId, juce::Colours::black);
+    s2ToggleBtn.setColour(juce::TextButton::textColourOnId, AnatomyColors::contrastTextFor(AnatomyColors::babyBlue));
     s2ToggleBtn.setColour(juce::TextButton::buttonColourId, AnatomyColors::knobTrack);
-    s2ToggleBtn.setColour(juce::TextButton::textColourOffId, AnatomyColors::textDim.withAlpha(0.7f));
+    s2ToggleBtn.setColour(juce::TextButton::textColourOffId, AnatomyColors::textDim.withAlpha(0.85f));
     s2ToggleBtn.setVisible(false);
     addChildComponent(s2ToggleBtn);
 }
@@ -136,9 +136,9 @@ void FxSlotCard::setEffectType(int fxType)
         s2AmountLabel.setVisible(true);
         s2ToggleBtn.setClickingTogglesState(true);
         s2ToggleBtn.setColour(juce::TextButton::buttonColourId, AnatomyColors::knobTrack);
-        s2ToggleBtn.setColour(juce::TextButton::textColourOffId, AnatomyColors::textDim.withAlpha(0.7f));
+        s2ToggleBtn.setColour(juce::TextButton::textColourOffId, AnatomyColors::textDim.withAlpha(0.85f));
         s2ToggleBtn.setColour(juce::TextButton::buttonOnColourId, AnatomyColors::babyBlue);
-        s2ToggleBtn.setColour(juce::TextButton::textColourOnId, juce::Colours::black);
+        s2ToggleBtn.setColour(juce::TextButton::textColourOnId, AnatomyColors::contrastTextFor(AnatomyColors::babyBlue));
         s2ToggleBtn.setVisible(true);
 
         if (proc.apvts.getParameter(pre + "Ott2Depth") != nullptr)
@@ -306,7 +306,8 @@ void FxSlotCard::paint(juce::Graphics& g)
     }
 
     // ヘッダーバー (ドラッグハンドル領域)
-    g.setColour(hasFx ? AnatomyColors::scopeBg.withAlpha(0.65f) : juce::Colours::black.withAlpha(0.25f));
+    g.setColour(hasFx ? (AnatomyColors::isLight ? AnatomyColors::knobTrack.withAlpha(0.32f) : AnatomyColors::scopeBg.withAlpha(0.65f))
+                      : (AnatomyColors::isLight ? AnatomyColors::knobTrack.withAlpha(0.20f) : juce::Colours::black.withAlpha(0.25f)));
     g.fillRoundedRectangle(bounds.withHeight(21.0f).reduced(1.0f, 1.0f), 4.5f);
 
     // 稼働ステータス LED
@@ -326,7 +327,7 @@ void FxSlotCard::paint(juce::Graphics& g)
     }
 
     // スロット番号 (等幅 01..06)
-    g.setColour(selected ? routeAccent.brighter(0.15f)
+    g.setColour(selected ? AnatomyColors::emphasisColour(routeAccent, 0.15f)
                          : (hasFx ? AnatomyColors::text.withAlpha(0.88f) : AnatomyColors::textDim.withAlpha(0.65f)));
     g.setFont(AnatomyColors::monoFont(9.5f, true));
     g.drawText("S0" + juce::String(slot + 1), 16, 2, 46, 17, juce::Justification::centredLeft);
@@ -353,10 +354,10 @@ void FxSlotCard::syncDynamicIndicators()
         if (s2ToggleBtn.getButtonText() != nextTxt)
         {
             s2ToggleBtn.setButtonText(nextTxt);
-            const juce::Colour bgCol = (modeIdx == 2) ? AnatomyColors::rose.withAlpha(0.75f)
-                                     : ((modeIdx == 1) ? AnatomyColors::peach.withAlpha(0.75f)
+            const juce::Colour bgCol = (modeIdx == 2) ? AnatomyColors::rose.withAlpha(0.85f)
+                                     : ((modeIdx == 1) ? AnatomyColors::peach.withAlpha(0.85f)
                                                        : AnatomyColors::knobTrack);
-            const juce::Colour txtCol = (modeIdx == 0) ? AnatomyColors::text : juce::Colours::black;
+            const juce::Colour txtCol = (modeIdx == 0) ? AnatomyColors::text : AnatomyColors::contrastTextFor(bgCol);
             s2ToggleBtn.setColour(juce::TextButton::buttonColourId, bgCol);
             s2ToggleBtn.setColour(juce::TextButton::textColourOffId, txtCol);
             s2ToggleBtn.repaint();
@@ -417,9 +418,9 @@ void FxSlotCard::mouseDrag(const juce::MouseEvent& e)
             {
                 juce::Image dragImage(juce::Image::ARGB, getWidth(), 24, true);
                 juce::Graphics dg(dragImage);
-                dg.setColour(AnatomyColors::accentFull.withAlpha(0.75f));
+                dg.setColour(AnatomyColors::accentFull.withAlpha(0.88f));
                 dg.fillRoundedRectangle(dragImage.getBounds().toFloat(), 4.0f);
-                dg.setColour(juce::Colours::black);
+                dg.setColour(AnatomyColors::contrastTextFor(AnatomyColors::accentFull));
                 dg.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
                 dg.drawText("SLOT " + juce::String(slot + 1) + " : " + typeBox.getText(),
                             dragImage.getBounds(), juce::Justification::centred);

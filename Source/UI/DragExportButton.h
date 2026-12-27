@@ -42,24 +42,28 @@ public:
         const bool active = dragStarted || down;
         constexpr float rad = 3.5f;
 
-        juce::Colour topCol = active ? col.withAlpha(0.32f)
-                                     : AnatomyColors::knobTrack.brighter(highlighted ? 0.14f : 0.05f);
-        juce::Colour btmCol = active ? col.withAlpha(0.14f) : AnatomyColors::knobTrack.darker(0.18f);
+        const bool light = AnatomyColors::isLight;
+        juce::Colour topCol = active ? col.withAlpha(light ? 0.24f : 0.32f)
+                                     : (light ? AnatomyColors::knobTrack.brighter(highlighted ? 0.36f : 0.26f)
+                                              : AnatomyColors::knobTrack.brighter(highlighted ? 0.14f : 0.05f));
+        juce::Colour btmCol = active ? col.withAlpha(0.14f)
+                                     : (light ? AnatomyColors::knobTrack.brighter(0.08f)
+                                              : AnatomyColors::knobTrack.darker(0.18f));
 
         juce::ColourGradient grad(topCol, r.getX(), r.getY(), btmCol, r.getX(), r.getBottom(), false);
         g.setGradientFill(grad);
         g.fillRoundedRectangle(r, rad);
 
-        g.setColour(juce::Colours::white.withAlpha(highlighted || active ? 0.14f : 0.055f));
+        g.setColour(AnatomyColors::rimHighlight(highlighted || active ? 0.14f : 0.055f, 0.55f));
         g.drawHorizontalLine(static_cast<int>(r.getY()) + 1, r.getX() + rad, r.getRight() - rad);
 
-        g.setColour(active ? col : (highlighted ? col.withAlpha(0.75f) : col.withAlpha(0.35f)));
+        g.setColour(active ? col : (highlighted ? col.withAlpha(0.75f) : col.withAlpha(light ? 0.55f : 0.35f)));
         g.drawRoundedRectangle(r, rad, 1.0f);
 
         // 左端ベクター書き出しアイコン (↓ + トレイ)
         const float ix = r.getX() + 7.5f;
         const float iy = r.getCentreY();
-        const juce::Colour fg = highlighted || active ? col.brighter(0.20f) : col;
+        const juce::Colour fg = highlighted || active ? AnatomyColors::emphasisColour(col, 0.18f) : col;
         g.setColour(fg);
         g.drawLine(ix, iy - 4.0f, ix, iy + 1.8f, 1.25f);
         g.drawLine(ix - 2.6f, iy - 0.8f, ix, iy + 2.0f, 1.25f);

@@ -24,6 +24,7 @@ public:
 
         waveform.setLaneProperties(p, 0);
         waveform.onFocusClicked = [this] { if (onSelectLane) onSelectLane(); };
+        waveform.onExpandRequested = [this] { if (onExpandRequested) onExpandRequested(); };
         addAndMakeVisible(waveform);
 
         beforeToggle.setToggleState(false, juce::dontSendNotification);
@@ -54,9 +55,12 @@ public:
     void setWaveBuffer(const juce::AudioBuffer<float>& buf) { waveform.setBuffer(buf); }
     void setWaveRatioData(const std::vector<float>& ratios) { waveform.setRatioData(ratios); }
     void setWaveOffsets(float s, float e, double sr) { waveform.setOffsets(s, e, sr); }
+    void setWaveFade(float inMs, float outMs, float inTen, float outTen) { waveform.setFade(inMs, outMs, inTen, outTen); }
     void setPlayheadMs(float ms) noexcept { waveform.setPlayheadMs(ms); }
     void invalidateWaveformCache() noexcept { waveform.invalidateCache(); }
     void updateThemeColors() { waveform.invalidateCache(); repaint(); }
+    void setSnapEnabled(bool on) { snapToggle.setToggleState(on, juce::dontSendNotification); waveform.setSnapEnabled(on); }
+    bool isSnapEnabled() const noexcept { return snapToggle.getToggleState(); }
 
     void setSelected(bool selected)
     {
@@ -143,6 +147,7 @@ public:
     }
 
     std::function<void()> onSelectLane;
+    std::function<void()> onExpandRequested;
     std::function<void()> onBeforeChanged;
     std::function<void(const juce::File&)> onFileDropped;
 

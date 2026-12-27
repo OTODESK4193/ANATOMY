@@ -3,6 +3,7 @@
 #include "AudioEffect.h"
 #include <cmath>
 #include <algorithm>
+#include <atomic>
 
 /**
  * Limiter / Precision Clipper
@@ -32,6 +33,15 @@ public:
     void reset() noexcept override
     {
         envGain = 1.0f;
+        meterMaxInDb.store(-60.0f, std::memory_order_relaxed);
+        meterMinGrDb.store(0.0f, std::memory_order_relaxed);
+    }
+
+    /** UI スレッド用: 前回取得以降の最大入力ピーク(dBFS, InGain前基準)と最大GR(負のdB)を取得してリセット */
+    void consumeMeter(float& outInDb, float& outGrDb) noexcept
+    {
+        outInDb = meterMaxInDb.exchange(-60.0f, std::memory_order_relaxed);
+        outGrDb = meterMinGrDb.exchange(0.0f, std::memory_order_relaxed);
     }
 
     void process(juce::AudioBuffer<float>& buffer) noexcept override
@@ -44,6 +54,8 @@ public:
 
         const int numChannels = buffer.getNumChannels();
         const int numSamples  = buffer.getNumSamples();
+        float blockMaxRawIn = 0.0f;
+        float blockMinGrLin = 1.0f;
 
         if (mode == 0) // ================= Limit モード (Brickwall Limiter) =================
         {
@@ -51,11 +63,15 @@ public:
             {
                 // ステレオリンク: InGain 適用後のピーク検出
                 float peak = 0.0f;
+                float rawPeak = 0.0f;
                 for (int ch = 0; ch < numChannels; ++ch)
                 {
-                    float absSample = std::abs(buffer.getReadPointer(ch)[i] * inGainLin);
+                    const float absRaw = std::abs(buffer.getReadPointer(ch)[i]);
+                    if (absRaw > rawPeak) rawPeak = absRaw;
+                    const float absSample = absRaw * inGainLin;
                     if (absSample > peak) peak = absSample;
                 }
+                if (rawPeak > blockMaxRawIn) blockMaxRawIn = rawPeak;
 
                 // 瞬時ゼロアタック: ピーク超過時は 1 サンプルで瞬時に目標ゲインまで圧縮（オーバーシュート 0）
                 float desiredGain = (peak > ceiling && peak > 1.0e-7f) ? (ceiling / peak) : 1.0f;
@@ -63,6 +79,8 @@ public:
                     envGain = desiredGain;
                 else
                     envGain = rel * envGain + (1.0f - rel) * desiredGain;
+
+                if (envGain < blockMinGrLin) blockMinGrLin = envGain;
 
                 // ゲイン適用 + 天井ガード
                 for (int ch = 0; ch < numChannels; ++ch)
@@ -91,6 +109,8 @@ public:
                 for (int i = 0; i < numSamples; ++i)
                 {
                     const float rawIn = data[i];
+                    const float absRaw = std::abs(rawIn);
+                    if (absRaw > blockMaxRawIn) blockMaxRawIn = absRaw;
                     const float input = rawIn * inGainLin;
                     const float absIn = std::abs(input);
                     float clipped = input;
@@ -107,6 +127,8 @@ public:
                             const float diff = absIn - kneeThresh;
                             clipped = sign * (absIn - (diff * diff) / (4.0f * kneeRange));
                         }
+                        const float effGr = std::abs(clipped) / std::max(1.0e-7f, absIn);
+                        if (effGr < blockMinGrLin) blockMinGrLin = effGr;
                     }
 
                     float outVal = rawIn * (1.0f - mix) + clipped * mix;
@@ -115,6 +137,13 @@ public:
                 }
             }
         }
+
+        const float inDb = (blockMaxRawIn > 1.0e-5f) ? juce::jlimit(-60.0f, 12.0f, 20.0f * std::log10(blockMaxRawIn)) : -60.0f;
+        const float grDb = (blockMinGrLin > 1.0e-5f) ? juce::jlimit(-48.0f, 0.0f, 20.0f * std::log10(blockMinGrLin)) : -48.0f;
+        float curI = meterMaxInDb.load(std::memory_order_relaxed);
+        while (inDb > curI && !meterMaxInDb.compare_exchange_weak(curI, inDb, std::memory_order_relaxed)) {}
+        float curG = meterMinGrDb.load(std::memory_order_relaxed);
+        while (grDb < curG && !meterMinGrDb.compare_exchange_weak(curG, grDb, std::memory_order_relaxed)) {}
     }
 
     juce::String getName() const override { return "Limiter"; }
@@ -170,6 +199,9 @@ private:
 
     TargetRoute route = TargetRoute::FullMix;
     bool activeState = false;
+
+    std::atomic<float> meterMaxInDb{ -60.0f };
+    std::atomic<float> meterMinGrDb{ 0.0f };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Limiter)
 };

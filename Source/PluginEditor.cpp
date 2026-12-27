@@ -38,7 +38,8 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
       tonalLane(p),
       layerLane(p),
       fxRackView(p),
-      sampleBrowser(p)
+      sampleBrowser(p),
+      expandedWaveform(p)
 {
     formatManager.registerBasicFormats();
     setLookAndFeel(&arcLookAndFeel);
@@ -95,6 +96,8 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
         tonalLane.updateThemeColors();
         layerLane.updateThemeColors();
         fxRackView.updateThemeColors();
+        sampleBrowser.updateThemeColors();
+        expandedWaveform.updateThemeColors();
         repaint();
         for (auto* child : getChildren()) child->repaint();
     };
@@ -119,6 +122,7 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
         });
     };
     fullMixLane.onBeforeChanged = [this] { repaint(); };
+    fullMixLane.onExpandRequested = [this] { openExpandedWaveform(0); };
     fullMixLane.onFileDropped = [this](const juce::File& file) { loadAudioFile(file); };
     addAndMakeVisible(fullMixLane);
 
@@ -135,6 +139,7 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
             safeThis->repaint();
         });
     };
+    layerLane.onExpandRequested = [this] { openExpandedWaveform(3); };
     layerLane.onSampleChanged = [this] { audioProcessor.offlineMixRenderer.triggerRender(); repaint(); };
     layerLane.onSoloChanged = [this] { updateSoloButtonStates(); };
     layerLane.onBrowseRequested = [this] { sampleBrowser.openForLane(3); };
@@ -159,6 +164,7 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
             safeThis->repaint();
         });
     };
+    transientLane.onExpandRequested = [this] { openExpandedWaveform(1); };
     transientLane.onSampleChanged = [this] { audioProcessor.offlineMixRenderer.triggerRender(); repaint(); };
     transientLane.onSoloChanged = [this] { updateSoloButtonStates(); };
     transientLane.onBrowseRequested = [this] { sampleBrowser.openForLane(1); };
@@ -182,6 +188,7 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
             safeThis->repaint();
         });
     };
+    tonalLane.onExpandRequested = [this] { openExpandedWaveform(2); };
     tonalLane.onSampleChanged = [this] { audioProcessor.offlineMixRenderer.triggerRender(); repaint(); };
     tonalLane.onSoloChanged = [this] { updateSoloButtonStates(); };
     tonalLane.onBrowseRequested = [this] { sampleBrowser.openForLane(2); };
@@ -216,6 +223,15 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
     };
     addChildComponent(sampleBrowser);
 
+    // --- 拡大波形エディタ・オーバーレイ ---
+    expandedWaveform.onSnapChanged = [this](int laneIdx, bool on) {
+        if (laneIdx == 0)      fullMixLane.setSnapEnabled(on);
+        else if (laneIdx == 1) transientLane.setSnapEnabled(on);
+        else if (laneIdx == 2) tonalLane.setSnapEnabled(on);
+        else if (laneIdx == 3) layerLane.setSnapEnabled(on);
+    };
+    addChildComponent(expandedWaveform);
+
     updateSoloButtonStates();
 
     lastSeenSeparationGen = audioProcessor.getSeparationGeneration();
@@ -224,12 +240,21 @@ AnatomyAudioProcessorEditor::AnatomyAudioProcessorEditor(AnatomyAudioProcessor& 
     if (audioProcessor.offlineMixRenderer.getRenderedResults(initFull, initTrans, initTonal, initLayer, initRatios, true))
     {
         if (fullMixLane.isBeforeActive())
-            fullMixLane.setWaveBuffer(audioProcessor.getRawInputBufferForUI());
+        {
+            cachedLaneBuffers[0].makeCopyOf(audioProcessor.getRawInputBufferForUI());
+            cachedFullMixRatios.clear();
+            fullMixLane.setWaveBuffer(cachedLaneBuffers[0]);
+        }
         else
         {
+            cachedLaneBuffers[0].makeCopyOf(initFull);
+            cachedFullMixRatios = initRatios;
             fullMixLane.setWaveBuffer(initFull);
             fullMixLane.setWaveRatioData(initRatios);
         }
+        cachedLaneBuffers[1].makeCopyOf(initTrans);
+        cachedLaneBuffers[2].makeCopyOf(initTonal);
+        cachedLaneBuffers[3].makeCopyOf(initLayer);
         transientLane.setWaveBuffer(initTrans, true);
         tonalLane.setWaveBuffer(initTonal);
         layerLane.setWaveBuffer(initLayer);
@@ -315,6 +340,7 @@ void AnatomyAudioProcessorEditor::resetAllParameters()
     audioProcessor.setOffsetsFromUI(1, 0.0f, durMs);
     audioProcessor.setOffsetsFromUI(2, 0.0f, durMs);
     audioProcessor.setOffsetsFromUI(3, 0.0f, durMs);
+    audioProcessor.setFadeFromUI(0, 0.0f, 0.0f, 0.0f, 0.0f);
     audioProcessor.setFadeFromUI(1, 0.0f, 0.0f, 0.0f, 0.0f);
     audioProcessor.setFadeFromUI(2, 0.0f, 0.0f, 0.0f, 0.0f);
     audioProcessor.setFadeFromUI(3, 0.0f, 0.0f, 0.0f, 0.0f);
@@ -343,6 +369,9 @@ void AnatomyAudioProcessorEditor::initializeAllLanes()
 
     juce::AudioBuffer<float> emptyBuf;
     std::vector<float> emptyRatios;
+    for (int i = 0; i < 4; ++i) cachedLaneBuffers[i].setSize(0, 0);
+    cachedFullMixRatios.clear();
+    expandedWaveform.closeOverlay();
     fullMixLane.setWaveRatioData(emptyRatios);
     fullMixLane.setWaveBuffer(emptyBuf);
     transientLane.setWaveBuffer(emptyBuf, true);
@@ -354,6 +383,7 @@ void AnatomyAudioProcessorEditor::initializeAllLanes()
     tonalLane.setWaveOffsets(0.0f, 0.0f, 44100.0);
     layerLane.setWaveOffsets(0.0f, 0.0f, 44100.0);
 
+    fullMixLane.setWaveFade(0.0f, 0.0f, 0.0f, 0.0f);
     transientLane.setWaveFade(0.0f, 0.0f, 0.0f, 0.0f);
     tonalLane.setWaveFade(0.0f, 0.0f, 0.0f, 0.0f);
     layerLane.setWaveFade(0.0f, 0.0f, 0.0f, 0.0f);
@@ -398,6 +428,7 @@ void AnatomyAudioProcessorEditor::timerCallback()
     fxRackView.synchronizeDetailsFromParameters();
 
     // 6B: ロックフリー読み取り専用テレメトリ取得 (ピーク & 4レーン再生位置)
+    float expandedPlayheadMs = -1.0f;
     {
         const auto tel = audioProcessor.consumeLiveTelemetry();
 
@@ -425,25 +456,39 @@ void AnatomyAudioProcessorEditor::timerCallback()
         transientLane.setPlayheadMs(tel.playheadMs[1]);
         tonalLane.setPlayheadMs(tel.playheadMs[2]);
         layerLane.setPlayheadMs(tel.playheadMs[3]);
+        expandedPlayheadMs = (expandedWaveform.isOpen())
+            ? tel.playheadMs[juce::jlimit(0, 3, expandedWaveform.getActiveLaneIndex())]
+            : -1.0f;
     }
 
     // 波形バッファ更新
     juce::AudioBuffer<float> tempTrans, tempTonal, tempFullMix, tempLayer;
     std::vector<float> mixRatios;
+    bool waveBufferUpdated = false;
     if (audioProcessor.offlineMixRenderer.getRenderedResults(tempFullMix, tempTrans, tempTonal, tempLayer, mixRatios))
     {
+        waveBufferUpdated = true;
         const uint64_t curGen = audioProcessor.getSeparationGeneration();
         const bool sepUpdated = (curGen != lastSeenSeparationGen);
         if (sepUpdated) lastSeenSeparationGen = curGen;
 
         if (fullMixLane.isBeforeActive())
-            fullMixLane.setWaveBuffer(audioProcessor.getRawInputBufferForUI());
+        {
+            cachedLaneBuffers[0].makeCopyOf(audioProcessor.getRawInputBufferForUI());
+            cachedFullMixRatios.clear();
+            fullMixLane.setWaveBuffer(cachedLaneBuffers[0]);
+        }
         else
         {
+            cachedLaneBuffers[0].makeCopyOf(tempFullMix);
+            cachedFullMixRatios = mixRatios;
             fullMixLane.setWaveBuffer(tempFullMix);
             fullMixLane.setWaveRatioData(mixRatios);
         }
 
+        cachedLaneBuffers[1].makeCopyOf(tempTrans);
+        cachedLaneBuffers[2].makeCopyOf(tempTonal);
+        cachedLaneBuffers[3].makeCopyOf(tempLayer);
         transientLane.setWaveBuffer(tempTrans, sepUpdated);
         tonalLane.setWaveBuffer(tempTonal);
         layerLane.setWaveBuffer(tempLayer);
@@ -457,6 +502,10 @@ void AnatomyAudioProcessorEditor::timerCallback()
     tonalLane.setWaveOffsets(audioProcessor.tonalStartOffsetMs, audioProcessor.tonalEndOffsetMs, sr);
     layerLane.setWaveOffsets(audioProcessor.layerStartOffsetMs, audioProcessor.layerEndOffsetMs, sr);
 
+    float fmInMs, fmOutMs, fmInTension, fmOutTension;
+    audioProcessor.getFadeForUI(0, fmInMs, fmOutMs, fmInTension, fmOutTension);
+    fullMixLane.setWaveFade(fmInMs, fmOutMs, fmInTension, fmOutTension);
+
     float tInMs, tOutMs, tInTension, tOutTension;
     audioProcessor.getFadeForUI(1, tInMs, tOutMs, tInTension, tOutTension);
     transientLane.setWaveFade(tInMs, tOutMs, tInTension, tOutTension);
@@ -468,6 +517,39 @@ void AnatomyAudioProcessorEditor::timerCallback()
     float lInMs, lOutMs, lInTension, lOutTension;
     audioProcessor.getFadeForUI(3, lInMs, lOutMs, lInTension, lOutTension);
     layerLane.setWaveFade(lInMs, lOutMs, lInTension, lOutTension);
+
+    // 拡大波形オーバーレイが開いている場合は最新状態とプレイヘッドをリアルタイム同期
+    if (expandedWaveform.isOpen())
+    {
+        const int el = expandedWaveform.getActiveLaneIndex();
+        float sMs = 0.0f, eMs = 0.0f, fi = 0.0f, fo = 0.0f, fit = 0.0f, fot = 0.0f;
+        if (el == 0)
+        {
+            sMs = audioProcessor.fullMixStartOffsetMs; eMs = audioProcessor.fullMixEndOffsetMs;
+            fi = fmInMs; fo = fmOutMs; fit = fmInTension; fot = fmOutTension;
+        }
+        else if (el == 1)
+        {
+            sMs = audioProcessor.transStartOffsetMs; eMs = audioProcessor.transEndOffsetMs;
+            fi = tInMs; fo = tOutMs; fit = tInTension; fot = tOutTension;
+        }
+        else if (el == 2)
+        {
+            sMs = audioProcessor.tonalStartOffsetMs; eMs = audioProcessor.tonalEndOffsetMs;
+            fi = oInMs; fo = oOutMs; fit = oInTension; fot = oOutTension;
+        }
+        else
+        {
+            sMs = audioProcessor.layerStartOffsetMs; eMs = audioProcessor.layerEndOffsetMs;
+            fi = lInMs; fo = lOutMs; fit = lInTension; fot = lOutTension;
+        }
+        expandedWaveform.syncFromLiveState(
+            waveBufferUpdated ? &cachedLaneBuffers[el] : nullptr,
+            (waveBufferUpdated && el == 0) ? &cachedFullMixRatios : nullptr,
+            sMs, eMs, sr, fi, fo, fit, fot,
+            expandedPlayheadMs,
+            getLaneDisplaySampleName(el));
+    }
 
     auto& rawBuf = audioProcessor.getRawInputBufferForUI();
     if (rawBuf.getNumSamples() > 0)
@@ -742,7 +824,7 @@ void AnatomyAudioProcessorEditor::paint(juce::Graphics& g)
     // --- 解析中オーバーレイ表示 ---
     if (audioProcessor.isCurrentlyProcessing())
     {
-        g.setColour(juce::Colours::black.withAlpha(0.68f));
+        g.setColour(juce::Colours::black.withAlpha(AnatomyColors::isLight ? 0.44f : 0.68f));
         g.fillRect(0, kHeaderH, getWidth(), getHeight() - kHeaderH);
 
         float progress = audioProcessor.getHpssProgress();
@@ -821,8 +903,95 @@ void AnatomyAudioProcessorEditor::resized()
 
     fxRackView.setBounds(kMargin, curY, fullW, fxH);
 
-    // 最前面スマートブラウザオーバーレイ
+    // 最前面スマートブラウザ & 拡大波形オーバーレイ
     sampleBrowser.setBounds(getLocalBounds());
+    expandedWaveform.setBounds(getLocalBounds());
+}
+
+juce::String AnatomyAudioProcessorEditor::getLaneDisplaySampleName(int laneIndex) const
+{
+    if (laneIndex == 1)
+    {
+        if (audioProcessor.isCustomSampleLoaded(1))
+        {
+            auto f = audioProcessor.getLastLoadedFile(1);
+            return f.existsAsFile() ? f.getFileName() : audioProcessor.getCustomSampleName(1);
+        }
+        auto f = audioProcessor.getLastLoadedFile(0);
+        return f.existsAsFile() ? f.getFileName() : juce::String();
+    }
+    if (laneIndex == 2)
+    {
+        if (audioProcessor.isCustomSampleLoaded(2))
+        {
+            auto f = audioProcessor.getLastLoadedFile(2);
+            return f.existsAsFile() ? f.getFileName() : audioProcessor.getCustomSampleName(2);
+        }
+        auto f = audioProcessor.getLastLoadedFile(0);
+        return f.existsAsFile() ? f.getFileName() : juce::String();
+    }
+    if (laneIndex == 3)
+    {
+        if (audioProcessor.isCustomSampleLoaded(3))
+        {
+            auto f = audioProcessor.getLastLoadedFile(3);
+            return f.existsAsFile() ? f.getFileName() : audioProcessor.getCustomSampleName(3);
+        }
+        return juce::String();
+    }
+    auto f = audioProcessor.getLastLoadedFile(0);
+    return f.existsAsFile() ? f.getFileName() : juce::String();
+}
+
+void AnatomyAudioProcessorEditor::openExpandedWaveform(int laneIndex)
+{
+    if (audioProcessor.isCurrentlyProcessing() || sampleBrowser.isVisible())
+        return;
+
+    const int li = juce::jlimit(0, 3, laneIndex);
+    double sr = audioProcessor.getFileSampleRate();
+    if (sr <= 0.0) sr = 44100.0;
+
+    float sMs = 0.0f, eMs = 0.0f, fi = 0.0f, fo = 0.0f, fit = 0.0f, fot = 0.0f;
+    bool snapOn = true;
+    if (li == 0)
+    {
+        sMs = audioProcessor.fullMixStartOffsetMs;
+        eMs = audioProcessor.fullMixEndOffsetMs;
+        audioProcessor.getFadeForUI(0, fi, fo, fit, fot);
+        snapOn = fullMixLane.isSnapEnabled();
+    }
+    else if (li == 1)
+    {
+        sMs = audioProcessor.transStartOffsetMs;
+        eMs = audioProcessor.transEndOffsetMs;
+        audioProcessor.getFadeForUI(1, fi, fo, fit, fot);
+        snapOn = transientLane.isSnapEnabled();
+    }
+    else if (li == 2)
+    {
+        sMs = audioProcessor.tonalStartOffsetMs;
+        eMs = audioProcessor.tonalEndOffsetMs;
+        audioProcessor.getFadeForUI(2, fi, fo, fit, fot);
+        snapOn = tonalLane.isSnapEnabled();
+    }
+    else
+    {
+        sMs = audioProcessor.layerStartOffsetMs;
+        eMs = audioProcessor.layerEndOffsetMs;
+        audioProcessor.getFadeForUI(3, fi, fo, fit, fot);
+        snapOn = layerLane.isSnapEnabled();
+    }
+
+    const std::vector<float> emptyRatios;
+    expandedWaveform.openForLane(
+        li,
+        cachedLaneBuffers[li],
+        (li == 0 && !fullMixLane.isBeforeActive()) ? cachedFullMixRatios : emptyRatios,
+        sMs, eMs, sr,
+        fi, fo, fit, fot,
+        snapOn,
+        getLaneDisplaySampleName(li));
 }
 
 void AnatomyAudioProcessorEditor::loadAudioFile(const juce::File& file)

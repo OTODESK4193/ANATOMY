@@ -23,6 +23,7 @@
 #include "UI/LayerLaneView.h"
 #include "UI/SeparationBar.h"
 #include "UI/SampleBrowserOverlay.h"
+#include "UI/ExpandedWaveformOverlay.h"
 #include "UI/FxRackView.h"
 #include <memory>
 
@@ -51,6 +52,8 @@ private:
     void confirmThen(const juce::String& title, const juce::String& message, std::function<void()> action);
     void loadAudioFile(const juce::File& file);
     void navigateFullMixSample(bool isNext);
+    void openExpandedWaveform(int laneIndex);
+    juce::String getLaneDisplaySampleName(int laneIndex) const;
     void drawStereoLedMeter(juce::Graphics& g, juce::Rectangle<float> bounds) const;
 
     AnatomyAudioProcessor& audioProcessor;
@@ -102,6 +105,11 @@ private:
 
     // --- 独自スマートサンプルブラウザ (最前面オーバーレイ) ---
     SampleBrowserOverlay sampleBrowser;
+
+    // --- 拡大波形エディタ (最前面オーバーレイ) ---
+    ExpandedWaveformOverlay expandedWaveform;
+    juce::AudioBuffer<float> cachedLaneBuffers[4];
+    std::vector<float> cachedFullMixRatios;
 
     std::unique_ptr<juce::TooltipWindow> tooltipWindow;
 

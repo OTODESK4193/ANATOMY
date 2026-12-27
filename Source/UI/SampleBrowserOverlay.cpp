@@ -116,7 +116,7 @@ SampleBrowserOverlay::SampleBrowserOverlay(AnatomyAudioProcessor& p)
     listBox.setModel(this);
     listBox.setRowHeight(30);
     listBox.setMultipleSelectionEnabled(false);
-    listBox.setColour(juce::ListBox::backgroundColourId, AnatomyColors::panel.darker(0.30f));
+    listBox.setColour(juce::ListBox::backgroundColourId, AnatomyColors::scopeBg);
     listBox.setColour(juce::ListBox::outlineColourId, AnatomyColors::panelLine);
     listBox.setOutlineThickness(1);
     addAndMakeVisible(listBox);
@@ -229,15 +229,7 @@ void SampleBrowserOverlay::openForLane(int laneIndex)
 
     syncRndBtn.setVisible(activeLaneIndex >= 1);
 
-    // テーマ色を最新反映
-    searchEditor.setColour(juce::TextEditor::backgroundColourId, AnatomyColors::panel);
-    searchEditor.setColour(juce::TextEditor::textColourId, AnatomyColors::text);
-    searchEditor.setColour(juce::TextEditor::outlineColourId, AnatomyColors::panelLine);
-    searchEditor.setColour(juce::TextEditor::focusedOutlineColourId, getLaneAccent());
-    listBox.setColour(juce::ListBox::backgroundColourId, AnatomyColors::panel.darker(0.30f));
-    listBox.setColour(juce::ListBox::outlineColourId, AnatomyColors::panelLine);
-    loadBtn.setColour(juce::TextButton::textColourOffId, getLaneAccent());
-    playBtn.setColour(juce::TextButton::textColourOffId, getLaneAccent());
+    updateThemeColors();
 
     refreshFromLibrary(false);
 
@@ -265,6 +257,60 @@ void SampleBrowserOverlay::closeBrowser()
     lastAuditionedPath.clear();
     previewErrorText.clear();
     setVisible(false);
+}
+
+void SampleBrowserOverlay::updateThemeColors()
+{
+    const juce::Colour accent = getLaneAccent();
+    const juce::Colour btnBg = AnatomyColors::knobTrack;
+
+    searchEditor.setTextToShowWhenEmpty("Search sample or folder...", AnatomyColors::textDim);
+    searchEditor.setColour(juce::TextEditor::backgroundColourId, AnatomyColors::scopeBg);
+    searchEditor.setColour(juce::TextEditor::textColourId, AnatomyColors::text);
+    searchEditor.setColour(juce::TextEditor::outlineColourId, AnatomyColors::panelLine);
+    searchEditor.setColour(juce::TextEditor::focusedOutlineColourId, accent);
+    searchEditor.applyColourToAllText(AnatomyColors::text, true);
+
+    auto styleBtn = [&](juce::TextButton& b, juce::Colour fg) {
+        b.setColour(juce::TextButton::buttonColourId, btnBg);
+        b.setColour(juce::TextButton::textColourOffId, fg);
+    };
+
+    styleBtn(clearSearchBtn, AnatomyColors::textDim);
+    styleBtn(addFolderBtn,   AnatomyColors::mint);
+    styleBtn(osFileBtn,      AnatomyColors::text);
+    styleBtn(closeBtn,       AnatomyColors::rose);
+    styleBtn(rescanBtn,      AnatomyColors::textDim);
+    styleBtn(playBtn,        accent);
+    styleBtn(stopBtn,        AnatomyColors::textDim);
+    styleBtn(loadBtn,        accent);
+
+    for (auto* cb : { &folderCombo, &sortCombo })
+    {
+        cb->setColour(juce::ComboBox::backgroundColourId, AnatomyColors::scopeBg);
+        cb->setColour(juce::ComboBox::textColourId, AnatomyColors::text);
+        cb->setColour(juce::ComboBox::outlineColourId, AnatomyColors::panelLine);
+        cb->setColour(juce::ComboBox::arrowColourId, AnatomyColors::textDim);
+    }
+
+    for (auto* tg : { &autoPlayToggle, &keepOpenToggle })
+    {
+        tg->setColour(juce::ToggleButton::textColourId, AnatomyColors::text);
+        tg->setColour(juce::ToggleButton::tickColourId, accent);
+        tg->setColour(juce::ToggleButton::tickDisabledColourId, AnatomyColors::textDim);
+    }
+
+    volSlider.setColour(juce::Slider::trackColourId, accent);
+    volSlider.setColour(juce::Slider::thumbColourId, AnatomyColors::text);
+    volSlider.setColour(juce::Slider::backgroundColourId, AnatomyColors::knobTrack);
+
+    listBox.setColour(juce::ListBox::backgroundColourId, AnatomyColors::scopeBg);
+    listBox.setColour(juce::ListBox::outlineColourId, AnatomyColors::panelLine);
+
+    updateTagButtonStyles();
+    updateSyncRndButtonText();
+    listBox.repaint();
+    repaint();
 }
 
 void SampleBrowserOverlay::timerCallback()
@@ -421,11 +467,12 @@ void SampleBrowserOverlay::applyFiltersAndSort(bool preserveSelection)
 void SampleBrowserOverlay::updateTagButtonStyles()
 {
     const bool allActive = (activeTagMask == SampleTag::None);
+    const bool light = AnatomyColors::isLight;
     tagAllBtn.setButtonText("ALL (" + juce::String(totalCountForCurrentFolder) + ")");
     tagAllBtn.setColour(juce::TextButton::buttonColourId,
-                        allActive ? getLaneAccent().withAlpha(0.26f) : AnatomyColors::knobTrack);
+                        allActive ? getLaneAccent().withAlpha(light ? 0.18f : 0.26f) : AnatomyColors::knobTrack);
     tagAllBtn.setColour(juce::TextButton::textColourOffId,
-                        allActive ? getLaneAccent() : AnatomyColors::textDim);
+                        allActive ? AnatomyColors::emphasisColour(getLaneAccent(), 0.14f) : AnatomyColors::textDim);
 
     for (int i = 0; i < SampleTag::kNumTags; ++i)
     {
@@ -434,8 +481,8 @@ void SampleBrowserOverlay::updateTagButtonStyles()
         const juce::Colour col = FolderMenuHelper::getTagColour(bit);
         auto& btn = tagBtns[static_cast<size_t>(i)];
         btn.setButtonText(juce::String(SampleTag::getName(bit)) + " (" + juce::String(tagCounts[static_cast<size_t>(i)]) + ")");
-        btn.setColour(juce::TextButton::buttonColourId, active ? col.withAlpha(0.26f) : AnatomyColors::knobTrack);
-        btn.setColour(juce::TextButton::textColourOffId, active ? col : AnatomyColors::textDim);
+        btn.setColour(juce::TextButton::buttonColourId, active ? col.withAlpha(light ? 0.18f : 0.26f) : AnatomyColors::knobTrack);
+        btn.setColour(juce::TextButton::textColourOffId, active ? AnatomyColors::emphasisColour(col, 0.14f) : AnatomyColors::textDim);
     }
 }
 
@@ -448,9 +495,9 @@ void SampleBrowserOverlay::updateSyncRndButtonText()
     const bool matchesBrowser = (rndMask == activeTagMask);
     syncRndBtn.setButtonText("RND: " + summary);
     syncRndBtn.setColour(juce::TextButton::buttonColourId,
-                         matchesBrowser ? getLaneAccent().withAlpha(0.22f) : AnatomyColors::knobTrack);
+                         matchesBrowser ? getLaneAccent().withAlpha(AnatomyColors::isLight ? 0.18f : 0.22f) : AnatomyColors::knobTrack);
     syncRndBtn.setColour(juce::TextButton::textColourOffId,
-                         matchesBrowser ? getLaneAccent() : AnatomyColors::text);
+                         matchesBrowser ? AnatomyColors::emphasisColour(getLaneAccent(), 0.14f) : AnatomyColors::text);
 }
 
 void SampleBrowserOverlay::auditionSelectedRow()
@@ -681,13 +728,14 @@ void SampleBrowserOverlay::paintListBoxItem(int rowNumber, juce::Graphics& g, in
             if (bx + bw > tagsX + tagsW) break;
 
             const juce::Colour tc = FolderMenuHelper::getTagColour(bit);
-            g.setColour(tc.withAlpha(0.18f));
+            const juce::Colour badgeInk = AnatomyColors::isLight ? tc.darker(0.18f) : tc;
+            g.setColour(tc.withAlpha(AnatomyColors::isLight ? 0.14f : 0.18f));
             g.fillRoundedRectangle(static_cast<float>(bx), static_cast<float>(by),
                                    static_cast<float>(bw), static_cast<float>(bh), 4.0f);
-            g.setColour(tc.withAlpha(0.75f));
+            g.setColour(tc.withAlpha(0.78f));
             g.drawRoundedRectangle(static_cast<float>(bx) + 0.5f, static_cast<float>(by) + 0.5f,
                                    static_cast<float>(bw) - 1.0f, static_cast<float>(bh) - 1.0f, 4.0f, 1.0f);
-            g.setColour(tc);
+            g.setColour(badgeInk);
             g.drawText(txt, bx, by, bw, bh, juce::Justification::centred);
             bx += bw + 4;
         }
@@ -789,7 +837,7 @@ bool SampleBrowserOverlay::keyPressed(const juce::KeyPress& key)
 void SampleBrowserOverlay::paint(juce::Graphics& g)
 {
     // 半透明バックドロップ
-    g.fillAll(juce::Colours::black.withAlpha(0.72f));
+    g.fillAll(juce::Colours::black.withAlpha(AnatomyColors::isLight ? 0.44f : 0.72f));
 
     const auto card = getCardBounds();
     const auto cardF = card.toFloat();

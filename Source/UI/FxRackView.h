@@ -101,5 +101,26 @@ private:
     GroupDelayView apGroupDelayView;
     FxMeterDisplay fxMeterDisplay;
 
+    // UI スレッド専用リアルタイムメーター平滑状態 (OTT 3バンド / Glue / Limiter)
+    std::array<float, 3> dispOttEnvDb  { { -60.0f, -60.0f, -60.0f } };
+    std::array<float, 3> dispOttGainDb { { 0.0f, 0.0f, 0.0f } };
+    float dispGlueEnvDb = -60.0f;
+    float dispGlueGrDb  = 0.0f;
+    float dispLimInDb   = -60.0f;
+    float dispLimGrDb   = 0.0f;
+    int   lastMeterRouteIdx = -1;
+    int   lastMeterFxType   = -1;
+    int   lastMeterOttStage = -1;
+
+    void resetLiveMeters() noexcept
+    {
+        dispOttEnvDb  = { -60.0f, -60.0f, -60.0f };
+        dispOttGainDb = { 0.0f, 0.0f, 0.0f };
+        dispGlueEnvDb = -60.0f;
+        dispGlueGrDb  = 0.0f;
+        dispLimInDb   = -60.0f;
+        dispLimGrDb   = 0.0f;
+    }
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FxRackView)
 };

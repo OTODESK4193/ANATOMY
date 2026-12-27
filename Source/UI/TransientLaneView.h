@@ -28,6 +28,7 @@ public:
         // 波形設定
         waveform.setLaneProperties(p, 1);
         waveform.onFocusClicked = [this] { if (onSelectLane) onSelectLane(); };
+        waveform.onExpandRequested = [this] { if (onExpandRequested) onExpandRequested(); };
         addAndMakeVisible(waveform);
 
         // ボタン類
@@ -142,6 +143,8 @@ public:
     void setWaveFade(float inMs, float outMs, float inTension, float outTension) { waveform.setFade(inMs, outMs, inTension, outTension); }
     void setPlayheadMs(float ms) noexcept { waveform.setPlayheadMs(ms); }
     void invalidateWaveformCache() noexcept { waveform.invalidateCache(); }
+    void setSnapEnabled(bool on) { snapToggle.setToggleState(on, juce::dontSendNotification); waveform.setSnapEnabled(on); }
+    bool isSnapEnabled() const noexcept { return snapToggle.getToggleState(); }
     void updateThemeColors()
     {
         auto styleBtn = [](juce::TextButton& b, juce::Colour c) {
@@ -259,6 +262,7 @@ public:
     }
 
     std::function<void()> onSelectLane;
+    std::function<void()> onExpandRequested;
     std::function<void()> onSampleChanged;
     std::function<void()> onSoloChanged;
     std::function<void()> onBrowseRequested;

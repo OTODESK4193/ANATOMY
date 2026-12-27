@@ -64,8 +64,8 @@ void ArcDialLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int w
 
     auto baseColour = slider.findColour(juce::Slider::rotarySliderFillColourId);
     if (!enabled) baseColour = AnatomyColors::textDim.withAlpha(0.4f);
-    else if (dragging) baseColour = baseColour.brighter(0.28f);
-    else if (hovered)  baseColour = baseColour.brighter(0.14f);
+    else if (dragging) baseColour = AnatomyColors::emphasisColour(baseColour, 0.24f);
+    else if (hovered)  baseColour = AnatomyColors::emphasisColour(baseColour, 0.12f);
 
     // バイポーラ判定 (0 が最小〜最大の内部にあるパラメータは 12 時基準のセンターゼロ表示)
     const double minV = slider.getMinimum();
@@ -111,10 +111,20 @@ void ArcDialLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int w
     {
         juce::Path trackPath;
         trackPath.addCentredArc(cx, cy, arcRadius, arcRadius, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
-        g.setColour(AnatomyColors::scopeBg.withAlpha(0.9f));
-        g.strokePath(trackPath, juce::PathStrokeType(arcThick + 1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour(AnatomyColors::knobTrack.brighter(0.08f));
-        g.strokePath(trackPath, juce::PathStrokeType(arcThick, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        if (AnatomyColors::isLight)
+        {
+            g.setColour(AnatomyColors::knobTrack.darker(0.20f));
+            g.strokePath(trackPath, juce::PathStrokeType(arcThick + 1.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour(AnatomyColors::knobTrack.brighter(0.08f));
+            g.strokePath(trackPath, juce::PathStrokeType(arcThick, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        else
+        {
+            g.setColour(AnatomyColors::scopeBg.withAlpha(0.9f));
+            g.strokePath(trackPath, juce::PathStrokeType(arcThick + 1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour(AnatomyColors::knobTrack.brighter(0.08f));
+            g.strokePath(trackPath, juce::PathStrokeType(arcThick, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
     }
 
     // 3. アクティブ値アーク + ソフトレーザーグロー
@@ -127,12 +137,13 @@ void ArcDialLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int w
         valPath.addCentredArc(cx, cy, arcRadius, arcRadius, 0.0f, a0, a1, true);
 
         // 外側ソフトグロー
-        g.setColour(baseColour.withAlpha(dragging ? 0.30f : (hovered ? 0.22f : 0.14f)));
+        g.setColour(baseColour.withAlpha(AnatomyColors::isLight ? (dragging ? 0.22f : 0.12f)
+                                                                : (dragging ? 0.30f : (hovered ? 0.22f : 0.14f))));
         g.strokePath(valPath, juce::PathStrokeType(arcThick + 3.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
         // 精密コアアーク
-        juce::ColourGradient grad(baseColour.darker(0.18f), cx - arcRadius, cy + arcRadius * 0.4f,
-                                  baseColour.brighter(0.32f), cx + arcRadius, cy - arcRadius * 0.4f, false);
+        juce::ColourGradient grad(baseColour.darker(0.16f), cx - arcRadius, cy + arcRadius * 0.4f,
+                                  AnatomyColors::emphasisColour(baseColour, 0.24f), cx + arcRadius, cy - arcRadius * 0.4f, false);
         g.setGradientFill(grad);
         g.strokePath(valPath, juce::PathStrokeType(arcThick, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
@@ -140,26 +151,32 @@ void ArcDialLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int w
     // 4. 中央アルミエンコーダーキャップ
     {
         const juce::Rectangle<float> capRect(cx - capRadius, cy - capRadius, capRadius * 2.0f, capRadius * 2.0f);
+        const bool light = AnatomyColors::isLight;
 
         // 落下シャドウ
-        g.setColour(juce::Colours::black.withAlpha(0.50f));
+        g.setColour(juce::Colours::black.withAlpha(light ? 0.20f : 0.50f));
         g.fillEllipse(capRect.translated(0.0f, 1.2f).expanded(0.6f));
 
         // 金属キャップ本体グラデ
         juce::ColourGradient capGrad(
-            AnatomyColors::panelElevated.brighter(hovered ? 0.16f : 0.08f), cx, cy - capRadius,
-            AnatomyColors::bg.darker(0.15f), cx, cy + capRadius, false);
+            light ? juce::Colour(hovered ? 0xfff8f9fb : 0xfff1f2f5)
+                  : AnatomyColors::panelElevated.brighter(hovered ? 0.16f : 0.08f),
+            cx, cy - capRadius,
+            light ? AnatomyColors::knobTrack.brighter(0.28f)
+                  : AnatomyColors::bg.darker(0.15f),
+            cx, cy + capRadius, false);
         g.setGradientFill(capGrad);
         g.fillEllipse(capRect);
 
         // 微細ベベル外周リング
-        g.setColour(hovered ? baseColour.withAlpha(0.55f) : juce::Colours::white.withAlpha(0.10f));
+        g.setColour(hovered ? baseColour.withAlpha(light ? 0.78f : 0.55f)
+                            : (light ? AnatomyColors::text.withAlpha(0.28f) : juce::Colours::white.withAlpha(0.10f)));
         g.drawEllipse(capRect.reduced(0.4f), 0.9f);
 
         // 内側切削ステップリング
         if (capRadius >= 11.0f)
         {
-            g.setColour(juce::Colours::black.withAlpha(0.32f));
+            g.setColour(juce::Colours::black.withAlpha(light ? 0.12f : 0.32f));
             g.drawEllipse(capRect.reduced(2.4f), 0.8f);
         }
     }
@@ -196,45 +213,44 @@ void ArcDialLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& b
     const bool enabled = button.isEnabled();
     const float radius = 4.0f;
 
+    const bool light = AnatomyColors::isLight;
     juce::Colour base = backgroundColour;
     if (!enabled)
         base = AnatomyColors::knobTrack.withAlpha(0.45f);
     else if (down)
-        base = base.brighter(0.18f);
+        base = light ? base.darker(0.10f) : base.brighter(0.18f);
     else if (highlighted)
-        base = base.brighter(0.10f);
+        base = light ? base.brighter(0.14f) : base.brighter(0.10f);
 
     if (toggled && enabled)
     {
-        // トグル ON 状態: アクティブ発光サーフェス
-        juce::ColourGradient grad(base.brighter(0.14f), bounds.getX(), bounds.getY(),
-                                  base.darker(0.12f), bounds.getX(), bounds.getBottom(), false);
+        juce::ColourGradient grad(base.brighter(light ? 0.10f : 0.14f), bounds.getX(), bounds.getY(),
+                                  base.darker(light ? 0.08f : 0.12f), bounds.getX(), bounds.getBottom(), false);
         g.setGradientFill(grad);
         g.fillRoundedRectangle(bounds, radius);
 
-        g.setColour(juce::Colours::white.withAlpha(0.22f));
+        g.setColour(AnatomyColors::rimHighlight(0.22f, 0.45f));
         g.drawHorizontalLine(static_cast<int>(bounds.getY()) + 1,
                              bounds.getX() + radius, bounds.getRight() - radius);
 
-        g.setColour(base.brighter(0.35f).withAlpha(0.85f));
+        g.setColour((light ? base.darker(0.25f) : base.brighter(0.35f)).withAlpha(0.88f));
         g.drawRoundedRectangle(bounds, radius, 1.0f);
     }
     else
     {
-        // 通常ハードウェアボタンスタイル
-        juce::ColourGradient grad(base.brighter(0.06f), bounds.getX(), bounds.getY(),
-                                  base.darker(0.16f), bounds.getX(), bounds.getBottom(), false);
+        juce::Colour topC = light ? base.brighter(0.32f) : base.brighter(0.06f);
+        juce::Colour btmC = light ? base.brighter(0.06f) : base.darker(0.16f);
+        juce::ColourGradient grad(topC, bounds.getX(), bounds.getY(),
+                                  btmC, bounds.getX(), bounds.getBottom(), false);
         g.setGradientFill(grad);
         g.fillRoundedRectangle(bounds, radius);
 
-        // 上端 1px ハイライト
-        g.setColour(juce::Colours::white.withAlpha(highlighted ? 0.12f : 0.055f));
+        g.setColour(AnatomyColors::rimHighlight(highlighted ? 0.12f : 0.055f, highlighted ? 0.72f : 0.50f));
         g.drawHorizontalLine(static_cast<int>(bounds.getY()) + 1,
                              bounds.getX() + radius, bounds.getRight() - radius);
 
-        // 外枠 (ホバー時はテキスト色に合わせてほのかに発光)
         juce::Colour textCol = button.findColour(juce::TextButton::textColourOffId);
-        juce::Colour border = highlighted ? textCol.withAlpha(0.55f) : AnatomyColors::panelLine;
+        juce::Colour border = highlighted ? textCol.withAlpha(0.65f) : AnatomyColors::panelLine;
         g.setColour(border);
         g.drawRoundedRectangle(bounds, radius, 1.0f);
     }
@@ -250,7 +266,7 @@ void ArcDialLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& but
     if (!enabled)
         col = col.withAlpha(0.40f);
     else if (highlighted && !toggled)
-        col = col.brighter(0.22f);
+        col = AnatomyColors::emphasisColour(col, 0.18f);
 
     const float h = static_cast<float>(button.getHeight());
     const float fontSize = juce::jlimit(8.5f, 11.2f, h * 0.48f);
@@ -273,14 +289,13 @@ void ArcDialLookAndFeel::drawComboBox(juce::Graphics& g, int width, int height, 
     if (bg.isTransparent()) bg = AnatomyColors::knobTrack;
     juce::Colour outline = box.findColour(juce::ComboBox::outlineColourId);
 
-    // リセスド・コンボ背景
-    juce::ColourGradient grad(bg.darker(0.10f), 0.0f, 0.0f,
-                              bg.brighter(0.05f), 0.0f, static_cast<float>(height), false);
+    const bool light = AnatomyColors::isLight;
+    juce::ColourGradient grad(light ? bg.brighter(0.26f) : bg.darker(0.10f), 0.0f, 0.0f,
+                              light ? bg.brighter(0.08f) : bg.brighter(0.05f), 0.0f, static_cast<float>(height), false);
     g.setGradientFill(grad);
     g.fillRoundedRectangle(bounds, radius);
 
-    // 外枠
-    g.setColour(hovered ? outline.brighter(0.35f).withAlpha(0.85f) : outline);
+    g.setColour(hovered ? AnatomyColors::emphasisColour(outline, 0.30f).withAlpha(0.88f) : outline);
     g.drawRoundedRectangle(bounds, radius, 1.0f);
 
     // 右端カスタムシェブロン矢印
@@ -303,9 +318,9 @@ void ArcDialLookAndFeel::positionComboBoxText(juce::ComboBox& box, juce::Label& 
 void ArcDialLookAndFeel::drawPopupMenuBackground(juce::Graphics& g, int width, int height)
 {
     const auto r = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height));
-    g.setColour(AnatomyColors::panel.darker(0.18f));
+    g.setColour(AnatomyColors::isLight ? AnatomyColors::scopeBg : AnatomyColors::panel.darker(0.18f));
     g.fillRoundedRectangle(r, 4.0f);
-    g.setColour(AnatomyColors::panelLine.brighter(0.25f));
+    g.setColour(AnatomyColors::isLight ? AnatomyColors::text.withAlpha(0.32f) : AnatomyColors::panelLine.brighter(0.25f));
     g.drawRoundedRectangle(r.reduced(0.5f), 4.0f, 1.0f);
 }
 
@@ -334,7 +349,7 @@ void ArcDialLookAndFeel::drawPopupMenuItem(juce::Graphics& g, const juce::Rectan
 
     juce::Colour col = (textColour != nullptr) ? *textColour : AnatomyColors::text;
     if (!isActive) col = AnatomyColors::textDim.withAlpha(0.5f);
-    else if (isHighlighted) col = AnatomyColors::text.brighter(0.15f);
+    else if (isHighlighted) col = AnatomyColors::emphasisColour(AnatomyColors::text, 0.15f);
 
     if (isTicked)
     {
@@ -386,7 +401,7 @@ void ArcDialLookAndFeel::drawTooltip(juce::Graphics& g, const juce::String& text
     g.setColour(AnatomyColors::accentTransient);
     g.fillRect(1.0f, 3.0f, 2.0f, static_cast<float>(height) - 6.0f);
 
-    g.setColour(AnatomyColors::panelLine.brighter(0.25f));
+    g.setColour(AnatomyColors::isLight ? AnatomyColors::text.withAlpha(0.30f) : AnatomyColors::panelLine.brighter(0.25f));
     g.drawRoundedRectangle(r.reduced(0.5f), 4.0f, 1.0f);
 
     g.setColour(AnatomyColors::text);

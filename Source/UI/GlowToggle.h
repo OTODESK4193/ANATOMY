@@ -29,18 +29,19 @@ public:
         const juce::Colour col = accentGetter ? accentGetter() : accent;
         constexpr float rad = 3.5f;
 
-        // ハードウェア微細グラデ背景
-        juce::Colour topCol = on ? col.withAlpha(highlighted ? 0.30f : 0.22f)
-                                 : AnatomyColors::knobTrack.brighter(down ? 0.20f : (highlighted ? 0.12f : 0.04f));
-        juce::Colour btmCol = on ? col.withAlpha(0.11f)
-                                 : AnatomyColors::knobTrack.darker(0.18f);
+        const bool light = AnatomyColors::isLight;
+        juce::Colour topCol = on ? col.withAlpha(highlighted ? (light ? 0.24f : 0.30f) : (light ? 0.16f : 0.22f))
+                                 : (light ? AnatomyColors::knobTrack.brighter(down ? 0.12f : (highlighted ? 0.36f : 0.26f))
+                                          : AnatomyColors::knobTrack.brighter(down ? 0.20f : (highlighted ? 0.12f : 0.04f)));
+        juce::Colour btmCol = on ? col.withAlpha(0.10f)
+                                 : (light ? AnatomyColors::knobTrack.brighter(0.08f)
+                                          : AnatomyColors::knobTrack.darker(0.18f));
 
         juce::ColourGradient bgGrad(topCol, r.getX(), r.getY(), btmCol, r.getX(), r.getBottom(), false);
         g.setGradientFill(bgGrad);
         g.fillRoundedRectangle(r, rad);
 
-        // 上端 1px ハイライト
-        g.setColour(juce::Colours::white.withAlpha(on ? 0.14f : (highlighted ? 0.10f : 0.05f)));
+        g.setColour(AnatomyColors::rimHighlight(on ? 0.14f : (highlighted ? 0.10f : 0.05f), 0.55f));
         g.drawHorizontalLine(static_cast<int>(r.getY()) + 1, r.getX() + rad, r.getRight() - rad);
 
         // 外枠
@@ -86,7 +87,7 @@ public:
         }
 
         // テキスト
-        g.setColour(on ? AnatomyColors::text : AnatomyColors::textDim.brighter(highlighted ? 0.25f : 0.0f));
+        g.setColour(on ? AnatomyColors::text : AnatomyColors::emphasisColour(AnatomyColors::textDim, highlighted ? 0.20f : 0.0f));
         const float fontSize = (getWidth() < 46) ? 8.8f : 9.4f;
         g.setFont(AnatomyColors::monoFont(fontSize, true));
         const int textX = static_cast<int>(cx) + 6;
@@ -121,16 +122,20 @@ public:
         const juce::Colour accent = getAccent ? getAccent() : AnatomyColors::mint;
         constexpr float rad = 3.5f;
 
+        const bool light = AnatomyColors::isLight;
         juce::Colour topCol = isStretch
-            ? accent.withAlpha(highlighted ? 0.30f : 0.22f)
-            : AnatomyColors::knobTrack.brighter(down ? 0.18f : (highlighted ? 0.12f : 0.04f));
-        juce::Colour btmCol = isStretch ? accent.withAlpha(0.10f) : AnatomyColors::knobTrack.darker(0.18f);
+            ? accent.withAlpha(highlighted ? (light ? 0.24f : 0.30f) : (light ? 0.16f : 0.22f))
+            : (light ? AnatomyColors::knobTrack.brighter(down ? 0.12f : (highlighted ? 0.36f : 0.26f))
+                     : AnatomyColors::knobTrack.brighter(down ? 0.18f : (highlighted ? 0.12f : 0.04f)));
+        juce::Colour btmCol = isStretch
+            ? accent.withAlpha(0.10f)
+            : (light ? AnatomyColors::knobTrack.brighter(0.08f) : AnatomyColors::knobTrack.darker(0.18f));
 
         juce::ColourGradient bgGrad(topCol, r.getX(), r.getY(), btmCol, r.getX(), r.getBottom(), false);
         g.setGradientFill(bgGrad);
         g.fillRoundedRectangle(r, rad);
 
-        g.setColour(juce::Colours::white.withAlpha(isStretch ? 0.14f : 0.05f));
+        g.setColour(AnatomyColors::rimHighlight(isStretch ? 0.14f : 0.05f, 0.55f));
         g.drawHorizontalLine(static_cast<int>(r.getY()) + 1, r.getX() + rad, r.getRight() - rad);
 
         g.setColour(isStretch ? accent.withAlpha(0.90f) : (highlighted ? accent.withAlpha(0.45f) : AnatomyColors::panelLine));
@@ -155,7 +160,7 @@ public:
         const juce::String label = isStretch ? (wide ? "STRETCH" : "STRC")
                                              : (wide ? "RESAMPLE" : "RSMP");
 
-        g.setColour(isStretch ? accent.brighter(0.15f) : AnatomyColors::text.withAlpha(0.88f));
+        g.setColour(isStretch ? AnatomyColors::emphasisColour(accent, 0.15f) : AnatomyColors::text.withAlpha(0.90f));
         g.setFont(AnatomyColors::monoFont(wide ? 8.6f : 8.8f, true));
         const int textX = static_cast<int>(ledX) + 5;
         g.drawFittedText(label,

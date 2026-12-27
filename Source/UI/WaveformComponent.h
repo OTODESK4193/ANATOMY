@@ -36,6 +36,21 @@ public:
     void setSelected(bool selected) noexcept { isSelected = selected; repaint(); }
     void setPlayheadMs(float ms) noexcept;
     void invalidateCache() noexcept { needsWaveformCacheUpdate = true; repaint(); }
+    void setExpandedMode(bool expanded) noexcept { expandedMode = expanded; repaint(); }
+
+    void setZoomFactor(float newZoom);
+    float getZoomFactor() const noexcept { return zoomLevel; }
+    void resetZoom();
+    void fitContent();
+
+    void getOffsetsAndFade(float& outStartMs, float& outEndMs,
+                           float& outFadeInMs, float& outFadeOutMs) const noexcept
+    {
+        outStartMs = startOffsetMs;
+        outEndMs = endOffsetMs;
+        outFadeInMs = fadeInMs;
+        outFadeOutMs = fadeOutMs;
+    }
 
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDoubleClick(const juce::MouseEvent& e) override;
@@ -48,6 +63,7 @@ public:
     void autoFitToContent();
 
     std::function<void()> onFocusClicked;
+    std::function<void()> onExpandRequested; // 背景通常クリックで拡大画面を開く
     std::function<void(float, float, float, float)> onFadeChanged; // inMs, outMs, inTension, outTension
 
 private:
@@ -111,6 +127,19 @@ private:
     float dragStartViewOffsetMs = 0.0f;
     juce::Point<float> dragStartPos;
     float scrollThumbDragStartOffset = 0.0f;
+
+    // MITOSIS 準拠: Start/End 移動時のフェード相対アンカー追従状態
+    bool   dragAnchorFadeInActive  = false;
+    double dragAnchorFadeInEndMs   = 0.0;
+    bool   dragAnchorFadeOutActive = false;
+    double dragAnchorFadeOutStartMs = 0.0;
+    float  dragStartFadeInMs       = 0.0f;
+    float  dragStartFadeOutMs      = 0.0f;
+
+    // クリック拡大判定用 (ドラッグと分離)
+    juce::Point<float> pointerDownPos;
+    bool pointerDownOnEmptyArea = false;
+    bool expandedMode = false;
 
     bool isSnappedToZeroCrossing = false;
     bool hasInitializedZoom = false;

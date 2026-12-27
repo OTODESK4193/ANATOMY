@@ -149,7 +149,7 @@ public:
         {
             g.setColour(accent.withAlpha(0.24f));
             g.strokePath(curvePath, juce::PathStrokeType(3.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-            g.setColour(accent.brighter(0.18f));
+            g.setColour(AnatomyColors::emphasisColour(accent, 0.16f));
             g.strokePath(curvePath, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
 
@@ -182,11 +182,11 @@ public:
             peakStr = juce::String(peakDelayMs, 2) + "ms";
 
         g.setFont(AnatomyColors::monoFont(7.8f, true));
-        g.setColour(AnatomyColors::textDim.brighter(0.12f));
+        g.setColour(AnatomyColors::emphasisColour(AnatomyColors::textDim, 0.12f));
         g.drawText("GROUP DELAY // AP", static_cast<int>(area.getX()) + 7, static_cast<int>(area.getY()) + 2, 112, 12,
                    juce::Justification::centredLeft, false);
 
-        g.setColour(accent.brighter(0.15f));
+        g.setColour(AnatomyColors::emphasisColour(accent, 0.15f));
         const juce::String stats = juce::String(totalStages) + "STG(" + modeStr + ") PK " + peakStr;
         g.drawText(stats, static_cast<int>(area.getX()) + 100, static_cast<int>(area.getY()) + 2,
                    static_cast<int>(area.getWidth()) - 107, 12,

@@ -7,6 +7,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include <vector>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 /**
@@ -72,6 +73,27 @@ public:
 
         if (dryBuffer.getNumSamples() > 0)
             dryBuffer.clear();
+
+        resetMeters();
+    }
+
+    struct MeterSnapshot
+    {
+        float envDb[3]  = { -60.0f, -60.0f, -60.0f };
+        float gainDb[3] = { 0.0f, 0.0f, 0.0f };
+    };
+
+    /** UI スレッド用: 前回取得以降のピークバンドエンベロープ & 最大ゲイン変化量を取得しリセット */
+    MeterSnapshot consumeMeterSnapshot(int stageIdx) noexcept
+    {
+        MeterSnapshot out;
+        const int s = juce::jlimit(0, 1, stageIdx);
+        for (int b = 0; b < 3; ++b)
+        {
+            out.envDb[b]  = meterMaxEnvDb[s][b].exchange(-60.0f, std::memory_order_relaxed);
+            out.gainDb[b] = meterPeakGainDb[s][b].exchange(0.0f, std::memory_order_relaxed);
+        }
+        return out;
     }
 
     void process(juce::AudioBuffer<float>& buffer) noexcept override
@@ -336,6 +358,53 @@ private:
             left[i]  = juce::jlimit(-DynamicsNode::kSafeCeiling, DynamicsNode::kSafeCeiling, left[i]);
             right[i] = juce::jlimit(-DynamicsNode::kSafeCeiling, DynamicsNode::kSafeCeiling, right[i]);
         }
+
+        // 6. 読み取り専用リアルタイムメーター更新 (DSP 音声出力非干渉)
+        {
+            float e1[3] = { -60.0f, -60.0f, -60.0f };
+            float g1[3] = { 0.0f, 0.0f, 0.0f };
+            node1.getLastMeter(e1, g1);
+            storeStageMeter(0, e1, g1);
+
+            if (s2On && s2Mix > 0.001f)
+            {
+                float e2[3] = { -60.0f, -60.0f, -60.0f };
+                float g2[3] = { 0.0f, 0.0f, 0.0f };
+                node2.getLastMeter(e2, g2);
+                storeStageMeter(1, e2, g2);
+            }
+            else
+            {
+                float eZero[3] = { -60.0f, -60.0f, -60.0f };
+                float gZero[3] = { 0.0f, 0.0f, 0.0f };
+                storeStageMeter(1, eZero, gZero);
+            }
+        }
+    }
+
+    void resetMeters() noexcept
+    {
+        for (int s = 0; s < 2; ++s)
+            for (int b = 0; b < 3; ++b)
+            {
+                meterMaxEnvDb[s][b].store(-60.0f, std::memory_order_relaxed);
+                meterPeakGainDb[s][b].store(0.0f, std::memory_order_relaxed);
+            }
+    }
+
+    void storeStageMeter(int stageIdx, const float envDb[3], const float gainDb[3]) noexcept
+    {
+        for (int b = 0; b < 3; ++b)
+        {
+            const float e = std::isfinite(envDb[b]) ? juce::jlimit(-60.0f, 12.0f, envDb[b]) : -60.0f;
+            float curE = meterMaxEnvDb[stageIdx][b].load(std::memory_order_relaxed);
+            while (e > curE && !meterMaxEnvDb[stageIdx][b].compare_exchange_weak(curE, e, std::memory_order_relaxed)) {}
+
+            const float g = std::isfinite(gainDb[b]) ? juce::jlimit(-36.0f, 36.0f, gainDb[b]) : 0.0f;
+            float curG = meterPeakGainDb[stageIdx][b].load(std::memory_order_relaxed);
+            while (std::abs(g) > std::abs(curG)
+                   && !meterPeakGainDb[stageIdx][b].compare_exchange_weak(curG, g, std::memory_order_relaxed)) {}
+        }
     }
 
     double currentSampleRate = 44100.0;
@@ -381,6 +450,16 @@ private:
 
     TargetRoute route = TargetRoute::FullMix;
     bool activeState  = false;
+
+    // 読み取り専用ロックフリーメーター (UI 更新用)
+    std::atomic<float> meterMaxEnvDb[2][3] {
+        { { -60.0f }, { -60.0f }, { -60.0f } },
+        { { -60.0f }, { -60.0f }, { -60.0f } }
+    };
+    std::atomic<float> meterPeakGainDb[2][3] {
+        { { 0.0f }, { 0.0f }, { 0.0f } },
+        { { 0.0f }, { 0.0f }, { 0.0f } }
+    };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OTT_Multiband)
 };

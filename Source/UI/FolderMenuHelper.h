@@ -32,13 +32,16 @@ public:
         const juce::Colour col = getAccent ? getAccent() : AnatomyColors::text;
         constexpr float rad = 3.5f;
 
-        juce::Colour topCol = AnatomyColors::knobTrack.brighter(down ? 0.22f : (highlighted ? 0.14f : 0.05f));
-        juce::Colour btmCol = AnatomyColors::knobTrack.darker(0.18f);
+        const bool light = AnatomyColors::isLight;
+        juce::Colour topCol = light ? AnatomyColors::knobTrack.brighter(down ? 0.12f : (highlighted ? 0.36f : 0.26f))
+                                    : AnatomyColors::knobTrack.brighter(down ? 0.22f : (highlighted ? 0.14f : 0.05f));
+        juce::Colour btmCol = light ? AnatomyColors::knobTrack.brighter(0.08f)
+                                    : AnatomyColors::knobTrack.darker(0.18f);
         juce::ColourGradient grad(topCol, r.getX(), r.getY(), btmCol, r.getX(), r.getBottom(), false);
         g.setGradientFill(grad);
         g.fillRoundedRectangle(r, rad);
 
-        g.setColour(juce::Colours::white.withAlpha(highlighted ? 0.12f : 0.05f));
+        g.setColour(AnatomyColors::rimHighlight(highlighted ? 0.12f : 0.05f, 0.55f));
         g.drawHorizontalLine(static_cast<int>(r.getY()) + 1, r.getX() + rad, r.getRight() - rad);
 
         g.setColour(highlighted ? col.withAlpha(0.65f) : AnatomyColors::panelLine);
@@ -60,7 +63,7 @@ public:
             chevron.lineTo(cx + 2.0f, cy + 3.6f);
         }
 
-        g.setColour(highlighted ? col.brighter(0.25f) : col);
+        g.setColour(highlighted ? AnatomyColors::emphasisColour(col, 0.22f) : col);
         g.strokePath(chevron, juce::PathStrokeType(1.5f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
     }
 
@@ -91,13 +94,16 @@ public:
         const juce::Colour col = getAccent ? getAccent() : findColour(juce::TextButton::textColourOffId);
         constexpr float rad = 3.5f;
 
-        juce::Colour topCol = AnatomyColors::knobTrack.brighter(down ? 0.22f : (highlighted ? 0.14f : 0.05f));
-        juce::Colour btmCol = AnatomyColors::knobTrack.darker(0.18f);
+        const bool light = AnatomyColors::isLight;
+        juce::Colour topCol = light ? AnatomyColors::knobTrack.brighter(down ? 0.12f : (highlighted ? 0.36f : 0.26f))
+                                    : AnatomyColors::knobTrack.brighter(down ? 0.22f : (highlighted ? 0.14f : 0.05f));
+        juce::Colour btmCol = light ? AnatomyColors::knobTrack.brighter(0.08f)
+                                    : AnatomyColors::knobTrack.darker(0.18f);
         juce::ColourGradient grad(topCol, r.getX(), r.getY(), btmCol, r.getX(), r.getBottom(), false);
         g.setGradientFill(grad);
         g.fillRoundedRectangle(r, rad);
 
-        g.setColour(juce::Colours::white.withAlpha(highlighted ? 0.12f : 0.05f));
+        g.setColour(AnatomyColors::rimHighlight(highlighted ? 0.12f : 0.05f, 0.55f));
         g.drawHorizontalLine(static_cast<int>(r.getY()) + 1, r.getX() + rad, r.getRight() - rad);
 
         g.setColour(highlighted ? col.withAlpha(0.70f) : AnatomyColors::panelLine);
@@ -106,7 +112,7 @@ public:
         // ダイス (5の目) ベクターアイコン
         const float cx = (getWidth() >= 38) ? (r.getX() + 9.0f) : r.getCentreX();
         const float cy = r.getCentreY();
-        const juce::Colour fg = highlighted ? col.brighter(0.22f) : col;
+        const juce::Colour fg = highlighted ? AnatomyColors::emphasisColour(col, 0.20f) : col;
         g.setColour(fg);
         g.drawRoundedRectangle(cx - 4.5f, cy - 4.5f, 9.0f, 9.0f, 1.8f, 1.15f);
         const float d = 2.1f;

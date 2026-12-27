@@ -3,6 +3,7 @@
 #include "AudioEffect.h"
 #include <cmath>
 #include <algorithm>
+#include <atomic>
 
 /**
  * GlueCompressor
@@ -46,6 +47,15 @@ public:
     {
         envFollower = 0.0f;
         gainSmooth  = 1.0f;
+        meterMaxEnvDb.store(-60.0f, std::memory_order_relaxed);
+        meterMinGrDb.store(0.0f, std::memory_order_relaxed);
+    }
+
+    /** UI スレッド用: 前回取得以降の最大入力エンベロープ(dBFS)と最大GR(負のdB)を取得してリセット */
+    void consumeMeter(float& outEnvDb, float& outGrDb) noexcept
+    {
+        outEnvDb = meterMaxEnvDb.exchange(-60.0f, std::memory_order_relaxed);
+        outGrDb  = meterMinGrDb.exchange(0.0f, std::memory_order_relaxed);
     }
 
     void process(juce::AudioBuffer<float>& buffer) noexcept override
@@ -70,6 +80,8 @@ public:
 
         float env    = envFollower;
         float gSmooth = gainSmooth;
+        float blockMaxEnv = 0.0f;
+        float blockMinGain = 1.0f;
 
         for (int s = 0; s < numSamples; ++s)
         {
@@ -92,6 +104,9 @@ public:
             // 4. ゲイン変化の追加スムージング（ジッパーノイズ防止）
             gSmooth = smoothCoef * gSmooth + (1.0f - smoothCoef) * targetGain;
 
+            if (env > blockMaxEnv) blockMaxEnv = env;
+            if (gSmooth < blockMinGain) blockMinGain = gSmooth;
+
             // 5. 最終ゲイン適用 (コンプ後 × Makeup) + Dry/Wet
             const float finalGain = gSmooth * makeup;
             chL[s] = chL[s] * (1.0f - mix) + chL[s] * finalGain * mix;
@@ -102,6 +117,14 @@ public:
         // ステート書き戻し
         envFollower = env;
         gainSmooth  = gSmooth;
+
+        // 読み取り専用メーター記録 (DSP非干渉)
+        const float envDb = (blockMaxEnv > 1.0e-5f) ? juce::jlimit(-60.0f, 12.0f, 20.0f * std::log10(blockMaxEnv)) : -60.0f;
+        const float grDb  = (blockMinGain > 1.0e-5f) ? juce::jlimit(-48.0f, 0.0f, 20.0f * std::log10(blockMinGain)) : -48.0f;
+        float curE = meterMaxEnvDb.load(std::memory_order_relaxed);
+        while (envDb > curE && !meterMaxEnvDb.compare_exchange_weak(curE, envDb, std::memory_order_relaxed)) {}
+        float curG = meterMinGrDb.load(std::memory_order_relaxed);
+        while (grDb < curG && !meterMinGrDb.compare_exchange_weak(curG, grDb, std::memory_order_relaxed)) {}
     }
 
     juce::String getName() const override { return "Glue Compressor"; }
@@ -217,6 +240,9 @@ private:
 
     TargetRoute route = TargetRoute::FullMix;
     bool activeState  = false;
+
+    std::atomic<float> meterMaxEnvDb{ -60.0f };
+    std::atomic<float> meterMinGrDb{ 0.0f };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GlueCompressor)
 };

@@ -28,6 +28,7 @@ public:
     // 指定レーン (1=Transient, 2=Tonal, 3=Layer) 用にブラウザを開く
     void openForLane(int laneIndex);
     void closeBrowser();
+    void updateThemeColors();
 
     void paint(juce::Graphics& g) override;
     void resized() override;
