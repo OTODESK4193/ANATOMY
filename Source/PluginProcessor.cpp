@@ -96,6 +96,12 @@ AnatomyAudioProcessor::AnatomyAudioProcessor()
         for (const char* suf : { "ApFreq", "ApAmount", "ApPinch", "ApMode", "ApGain", "ApClip", "ApMix" })
             apvts.addParameterListener(pre + suf, this);
     }
+    for (const juce::String pre : { "trans", "tonal", "layer" })
+    {
+        apvts.addParameterListener(pre + "Reverse", this);
+        for (const char* suf : { "Pan", "Width", "Hpf", "Lpf", "PhaseInv" })
+            apvts.addParameterListener(pre + suf, this);
+    }
 
     synchronizePoolParameters();
 
@@ -157,6 +163,12 @@ AnatomyAudioProcessor::~AnatomyAudioProcessor()
         for (const char* suf : { "ApFreq", "ApAmount", "ApPinch", "ApMode", "ApGain", "ApClip", "ApMix" })
             apvts.removeParameterListener(pre + suf, this);
     }
+    for (const juce::String pre : { "trans", "tonal", "layer" })
+    {
+        apvts.removeParameterListener(pre + "Reverse", this);
+        for (const char* suf : { "Pan", "Width", "Hpf", "Lpf", "PhaseInv" })
+            apvts.removeParameterListener(pre + suf, this);
+    }
 
     // 3. メモリ解放
     for (auto* oldData : garbageBin) if (oldData != nullptr) delete oldData;
@@ -173,6 +185,11 @@ void AnatomyAudioProcessor::timerCallback()
 {
     handleAsyncReanalysis();
     if (pitchBakeFinished.exchange(false, std::memory_order_acq_rel))
+    {
+        updateActiveSampleData();
+        offlineMixRenderer.triggerRender();
+    }
+    if (pendingReverseRefresh.exchange(false, std::memory_order_acq_rel))
     {
         updateActiveSampleData();
         offlineMixRenderer.triggerRender();
@@ -235,6 +252,31 @@ juce::AudioProcessorValueTreeState::ParameterLayout AnatomyAudioProcessor::creat
     params.push_back(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{ "transMute", 1 }, "Transient Mute", false));
     params.push_back(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{ "tonalMute", 1 }, "Tonal Mute", false));
     params.push_back(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{ "layerMute", 1 }, "Layer Mute", false));
+
+    // Phase 2: 各ソースレーンの Pan / Width / HPF / LPF / Reverse / Phase Invert (既定値は完全バイパス)
+    const juce::StringArray mixPrefixes { "trans", "tonal", "layer" };
+    const juce::StringArray mixLabels   { "Transient", "Tonal", "Layer" };
+    for (int i = 0; i < 3; ++i)
+    {
+        const auto& pre = mixPrefixes[i];
+        const auto& lbl = mixLabels[i];
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ pre + "Pan", 1 }, lbl + " Pan",
+            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ pre + "Width", 1 }, lbl + " Width",
+            juce::NormalisableRange<float>(0.0f, 2.0f, 0.01f), 1.0f));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ pre + "Hpf", 1 }, lbl + " HPF (Hz)",
+            juce::NormalisableRange<float>(20.0f, 2000.0f, 0.1f, 0.35f), 20.0f));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ pre + "Lpf", 1 }, lbl + " LPF (Hz)",
+            juce::NormalisableRange<float>(200.0f, 20000.0f, 0.1f, 0.35f), 20000.0f));
+        params.push_back(std::make_unique<juce::AudioParameterBool>(
+            juce::ParameterID{ pre + "Reverse", 1 }, lbl + " Reverse", false));
+        params.push_back(std::make_unique<juce::AudioParameterBool>(
+            juce::ParameterID{ pre + "PhaseInv", 1 }, lbl + " Phase Invert", false));
+    }
 
     // Tonal の再生開始位置を前後にずらす（負=前、正=後ろ）
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
@@ -383,6 +425,9 @@ void AnatomyAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
     smoothedTransGain.reset(sampleRate, 0.005);
     smoothedTonalGain.reset(sampleRate, 0.005);
     smoothedLayerGain.reset(sampleRate, 0.005);
+
+    for (int i = 0; i < 3; ++i)
+        laneMixProcessors[i].prepare(sampleRate, safetyBufferSize);
 
     // サンプラーモード (Mono / Poly 12音 + Stretch + ADSR) の RT 安全事前確保
     samplerDryBuf.setSize(2, safetyBufferSize, false, false, true);
@@ -686,6 +731,16 @@ void AnatomyAudioProcessor::initParamCache()
     cachedTransMute      = apvts.getRawParameterValue("transMute");
     cachedTonalMute      = apvts.getRawParameterValue("tonalMute");
     cachedLayerMute      = apvts.getRawParameterValue("layerMute");
+    const juce::String mixPre[3] = { "trans", "tonal", "layer" };
+    for (int i = 0; i < 3; ++i)
+    {
+        cachedMix[i].pan      = apvts.getRawParameterValue(mixPre[i] + "Pan");
+        cachedMix[i].width    = apvts.getRawParameterValue(mixPre[i] + "Width");
+        cachedMix[i].hpf      = apvts.getRawParameterValue(mixPre[i] + "Hpf");
+        cachedMix[i].lpf      = apvts.getRawParameterValue(mixPre[i] + "Lpf");
+        cachedMix[i].reverse  = apvts.getRawParameterValue(mixPre[i] + "Reverse");
+        cachedMix[i].phaseInv = apvts.getRawParameterValue(mixPre[i] + "PhaseInv");
+    }
     cachedSamplerMode     = apvts.getRawParameterValue("samplerMode");
     cachedSamplerPolyMode = apvts.getRawParameterValue("samplerPolyMode");
     cachedSamplerRootNote = apvts.getRawParameterValue("samplerRootNote");
@@ -1236,6 +1291,10 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         tonalChain.process(tonalBlockBuffer);
         layerChain.process(layerBlockBuffer);
 
+        laneMixProcessors[0].processInPlace(transientBlockBuffer, getLaneMixParams(1));
+        laneMixProcessors[1].processInPlace(tonalBlockBuffer,     getLaneMixParams(2));
+        laneMixProcessors[2].processInPlace(layerBlockBuffer,     getLaneMixParams(3));
+
         smoothedTransGain.setTargetValue(tgMix);
         smoothedTonalGain.setTargetValue(ngMix);
         smoothedLayerGain.setTargetValue(lgMix);
@@ -1534,6 +1593,10 @@ void AnatomyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     transientChain.process(transientBlockBuffer);
     tonalChain.process(tonalBlockBuffer);
     layerChain.process(layerBlockBuffer);
+
+    laneMixProcessors[0].processInPlace(transientBlockBuffer, getLaneMixParams(1));
+    laneMixProcessors[1].processInPlace(tonalBlockBuffer,     getLaneMixParams(2));
+    laneMixProcessors[2].processInPlace(layerBlockBuffer,     getLaneMixParams(3));
 
     // ⑥ SmoothedValue によるジッパーノイズ防止 (SOLO 優先・通常時 MUTE 反映)
     {
@@ -2110,6 +2173,11 @@ void AnatomyAudioProcessor::setOffsetsFromUI(int laneIndex, float startMs, float
         {
             requestPitchBake(3, paramID == "layerPitchMode");
         }
+        else if (paramID == "transReverse" || paramID == "tonalReverse" || paramID == "layerReverse")
+        {
+            pendingReverseRefresh.store(true, std::memory_order_release);
+            return;
+        }
 
         // XO リンク同期処理 (S1 と S2 のクロスオーバー周波数を双方向で完全同期)
         if (!isSyncingXover.load(std::memory_order_relaxed))
@@ -2616,6 +2684,9 @@ void AnatomyAudioProcessor::setOffsetsFromUI(int laneIndex, float startMs, float
             activeTrans.makeCopyOf(transBaked ? pitchBakeStates[0].bakedBuffer : transSrc);
             activeTonal.makeCopyOf(tonalBaked ? pitchBakeStates[1].bakedBuffer : tonalSrc);
             activeLayer.makeCopyOf(layerBaked ? pitchBakeStates[2].bakedBuffer : layerSrc);
+            if (isLaneReversed(1)) LaneMixProcessor::reverseBufferInPlace(activeTrans);
+            if (isLaneReversed(2)) LaneMixProcessor::reverseBufferInPlace(activeTonal);
+            if (isLaneReversed(3)) LaneMixProcessor::reverseBufferInPlace(activeLayer);
             origTrans.makeCopyOf(transBufferThread);
             origTonal.makeCopyOf(tonalBufferThread);
             rawSnap.makeCopyOf(rawInputBuffer);
@@ -3232,6 +3303,9 @@ void OfflineMixRenderer::executeRender()
         localTrans.makeCopyOf(transBaked ? processor.pitchBakeStates[0].bakedBuffer : tSrc);
         localTonal.makeCopyOf(tonalBaked ? processor.pitchBakeStates[1].bakedBuffer : oSrc);
         localLayer.makeCopyOf(layerBaked ? processor.pitchBakeStates[2].bakedBuffer : lSrc);
+        if (processor.isLaneReversed(1)) LaneMixProcessor::reverseBufferInPlace(localTrans);
+        if (processor.isLaneReversed(2)) LaneMixProcessor::reverseBufferInPlace(localTonal);
+        if (processor.isLaneReversed(3)) LaneMixProcessor::reverseBufferInPlace(localLayer);
         sr = processor.fileSampleRate;
     }
 
@@ -3404,6 +3478,20 @@ void OfflineMixRenderer::executeRender()
     if (threadShouldExit()) return;
     if (layerSamples > 0)
         processor.applyEffectsOffline(outLayerRendered, TargetRoute::Layer, sr);
+
+    // Phase 2: レーン別 HPF / LPF / M/S Width / Pan / Phase Invert をオフライン波形にも反映
+    {
+        LaneMixProcessor offMix;
+        offMix.prepare(sr > 0.0 ? sr : 44100.0, std::max(1, maxSamples));
+        offMix.processInPlace(outTransRendered, processor.getLaneMixParams(1), true);
+        offMix.reset();
+        offMix.processInPlace(outTonalRendered, processor.getLaneMixParams(2), true);
+        if (layerSamples > 0)
+        {
+            offMix.reset();
+            offMix.processInPlace(outLayerRendered, processor.getLaneMixParams(3), true);
+        }
+    }
 
     const bool playTransOff = (soloMode == 0) ? !processor.isLaneMuted(1) : (soloMode == 1);
     const bool playTonalOff = (soloMode == 0) ? !processor.isLaneMuted(2) : (soloMode == 2);

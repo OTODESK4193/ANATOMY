@@ -226,3 +226,195 @@ public:
 private:
     std::function<juce::Colour()> accentGetter;
 };
+
+/**
+ * LaneSubTabBar (Phase 2 / V1.3.16+)
+ * 各ソースレーン共通の [MAIN | MIX] サブタブ切替バー。
+ * 非アクティブ側タブのパラメータが既定値から変更されている場合、小さなアクセントドット LED を表示。
+ */
+class LaneSubTabBar final : public juce::Component
+{
+public:
+    LaneSubTabBar(std::function<juce::Colour()> colourGetter, bool verticalLayout = true)
+        : accentGetter(std::move(colourGetter)), vertical(verticalLayout)
+    {
+    }
+
+    void setActiveTab(int tab) // 0=MAIN, 1=MIX
+    {
+        const int clamped = juce::jlimit(0, 1, tab);
+        if (activeTab != clamped)
+        {
+            activeTab = clamped;
+            repaint();
+            if (onTabChanged) onTabChanged(activeTab);
+        }
+    }
+
+    int getActiveTab() const noexcept { return activeTab; }
+
+    void setTabDirtyFlags(bool mainDirty, bool mixDirty) noexcept
+    {
+        if (dirty[0] != mainDirty || dirty[1] != mixDirty)
+        {
+            dirty[0] = mainDirty;
+            dirty[1] = mixDirty;
+            repaint();
+        }
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const juce::Colour accent = accentGetter ? accentGetter() : AnatomyColors::accentTransient;
+        const bool light = AnatomyColors::isLight;
+
+        auto drawOne = [&](juce::Rectangle<float> r, const char* label, int idx) {
+            const bool isOn = (activeTab == idx);
+            if (isOn)
+            {
+                g.setColour(accent.withAlpha(light ? 0.22f : 0.28f));
+                g.fillRoundedRectangle(r, 3.0f);
+                g.setColour(accent.withAlpha(0.90f));
+                g.drawRoundedRectangle(r.reduced(0.5f), 3.0f, 1.0f);
+                g.setColour(AnatomyColors::emphasisColour(accent, 0.16f));
+            }
+            else
+            {
+                g.setColour(AnatomyColors::knobTrack.withAlpha(light ? 0.45f : 0.50f));
+                g.fillRoundedRectangle(r, 3.0f);
+                g.setColour(AnatomyColors::panelLine);
+                g.drawRoundedRectangle(r.reduced(0.5f), 3.0f, 0.85f);
+                g.setColour(AnatomyColors::textDim.withAlpha(0.90f));
+            }
+
+            g.setFont(AnatomyColors::monoFont(vertical ? 8.2f : 7.8f, true));
+            g.drawText(label, r.toNearestInt(), juce::Justification::centred, false);
+
+            // 非アクティブ側で変更がある場合にアクセントドット LED を点灯
+            if (!isOn && dirty[idx])
+            {
+                const float dx = r.getRight() - 5.5f;
+                const float dy = r.getY() + 3.0f;
+                g.setColour(accent.withAlpha(0.40f));
+                g.fillEllipse(dx - 2.2f, dy - 2.2f, 6.4f, 6.4f);
+                g.setColour(accent);
+                g.fillEllipse(dx - 0.8f, dy - 0.8f, 3.6f, 3.6f);
+            }
+        };
+
+        const auto b = getLocalBounds().toFloat();
+        if (vertical)
+        {
+            const float halfH = (b.getHeight() - 3.0f) * 0.5f;
+            drawOne(b.withHeight(halfH), "MAIN", 0);
+            drawOne(b.withY(b.getY() + halfH + 3.0f).withHeight(halfH), "MIX", 1);
+        }
+        else
+        {
+            const float halfW = (b.getWidth() - 2.0f) * 0.5f;
+            drawOne(b.withWidth(halfW), "MAIN", 0);
+            drawOne(b.withX(b.getX() + halfW + 2.0f).withWidth(halfW), "MIX", 1);
+        }
+    }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        if (vertical)
+            setActiveTab(e.y < getHeight() / 2 ? 0 : 1);
+        else
+            setActiveTab(e.x < getWidth() / 2 ? 0 : 1);
+    }
+
+    std::function<void(int)> onTabChanged;
+
+private:
+    std::function<juce::Colour()> accentGetter;
+    bool vertical = true;
+    int activeTab = 0;
+    bool dirty[2] = { false, false };
+};
+
+/**
+ * CompactModeButton (Phase 2 / V1.3.16+)
+ * REV / Ø などのコンパクトなキーキャップトグルボタン。
+ */
+class CompactModeButton final : public juce::ToggleButton
+{
+public:
+    CompactModeButton(const juce::String& label,
+                      std::function<juce::Colour()> colourGetter,
+                      const juce::String& tip = {})
+        : juce::ToggleButton(label), accentGetter(std::move(colourGetter))
+    {
+        if (tip.isNotEmpty())
+            setTooltip(tip);
+    }
+
+    void paintButton(juce::Graphics& g, bool highlighted, bool down) override
+    {
+        const auto r = getLocalBounds().toFloat().reduced(0.5f);
+        const bool on = getToggleState();
+        const juce::Colour col = accentGetter ? accentGetter() : AnatomyColors::accentTransient;
+        constexpr float rad = 3.0f;
+
+        if (on)
+        {
+            const juce::Colour fillCol = highlighted ? col.brighter(0.08f) : col;
+            g.setColour(fillCol);
+            g.fillRoundedRectangle(r, rad);
+            g.setColour(fillCol.brighter(0.20f));
+            g.drawRoundedRectangle(r, rad, 1.0f);
+            g.setColour(AnatomyColors::contrastTextFor(fillCol));
+        }
+        else
+        {
+            const bool light = AnatomyColors::isLight;
+            const juce::Colour bg = light
+                ? AnatomyColors::knobTrack.brighter(down ? 0.12f : (highlighted ? 0.36f : 0.24f))
+                : AnatomyColors::knobTrack.brighter(down ? 0.18f : (highlighted ? 0.12f : 0.03f));
+            g.setColour(bg);
+            g.fillRoundedRectangle(r, rad);
+            g.setColour(highlighted ? col.withAlpha(0.58f) : AnatomyColors::panelLine);
+            g.drawRoundedRectangle(r, rad, 0.9f);
+            g.setColour(highlighted ? AnatomyColors::emphasisColour(col, 0.15f)
+                                    : AnatomyColors::text.withAlpha(0.84f));
+        }
+
+        const float fs = (getWidth() < 26) ? 9.5f : 8.2f;
+        g.setFont(AnatomyColors::monoFont(fs, true));
+        g.drawText(getButtonText(), getLocalBounds(), juce::Justification::centred, false);
+    }
+
+private:
+    std::function<juce::Colour()> accentGetter;
+};
+
+namespace AnatomyMixUi
+{
+    inline void applyMixKnobFormatters(juce::Slider& pan, juce::Slider& width,
+                                       juce::Slider& hpf, juce::Slider& lpf)
+    {
+        pan.textFromValueFunction = [](double v) -> juce::String {
+            const int pct = juce::roundToInt(v * 100.0);
+            if (pct == 0) return "C";
+            return (pct < 0 ? "L" : "R") + juce::String(std::abs(pct));
+        };
+        width.textFromValueFunction = [](double v) -> juce::String {
+            return juce::String(juce::roundToInt(v * 100.0)) + "%";
+        };
+        hpf.textFromValueFunction = [](double v) -> juce::String {
+            if (v <= 21.0) return "OFF";
+            if (v >= 1000.0) return juce::String(v * 0.001, 1) + "k";
+            return juce::String(juce::roundToInt(v)) + "Hz";
+        };
+        lpf.textFromValueFunction = [](double v) -> juce::String {
+            if (v >= 19900.0) return "OFF";
+            if (v >= 1000.0) return juce::String(v * 0.001, 1) + "k";
+            return juce::String(juce::roundToInt(v)) + "Hz";
+        };
+        pan.updateText();
+        width.updateText();
+        hpf.updateText();
+        lpf.updateText();
+    }
+}

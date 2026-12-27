@@ -28,6 +28,7 @@
 #include "DSP/Effects/AllPassFilter.h"
 #include "DSP/BeforeAfterBypasser.h"
 #include "DSP/OfflineMixRenderer.h"
+#include "DSP/LaneMixProcessor.h"
 
 namespace ExportRecordingCore
 {
@@ -157,6 +158,33 @@ public:
         if (laneIndex == 2 && cachedTonalMute != nullptr) return cachedTonalMute->load(std::memory_order_relaxed) >= 0.5f;
         if (laneIndex == 3 && cachedLayerMute != nullptr) return cachedLayerMute->load(std::memory_order_relaxed) >= 0.5f;
         return false;
+    }
+
+    LaneMixProcessor::Params getLaneMixParams(int laneIndex) const noexcept
+    {
+        LaneMixProcessor::Params p;
+        const int idx = laneIndex - 1;
+        if (idx < 0 || idx >= 3) return p;
+        const auto& m = cachedMix[idx];
+        if (m.pan)      p.pan      = m.pan->load(std::memory_order_relaxed);
+        if (m.width)    p.width    = m.width->load(std::memory_order_relaxed);
+        if (m.hpf)      p.hpfHz    = m.hpf->load(std::memory_order_relaxed);
+        if (m.lpf)      p.lpfHz    = m.lpf->load(std::memory_order_relaxed);
+        if (m.phaseInv) p.phaseInv = m.phaseInv->load(std::memory_order_relaxed) >= 0.5f;
+        return p;
+    }
+
+    bool isLaneReversed(int laneIndex) const noexcept
+    {
+        const int idx = laneIndex - 1;
+        if (idx < 0 || idx >= 3 || cachedMix[idx].reverse == nullptr) return false;
+        return cachedMix[idx].reverse->load(std::memory_order_relaxed) >= 0.5f;
+    }
+
+    bool isLaneMixDirty(int laneIndex) const noexcept
+    {
+        const auto p = getLaneMixParams(laneIndex);
+        return LaneMixProcessor::isMixNonDefault(p.pan, p.width, p.hpfHz, p.lpfHz, isLaneReversed(laneIndex), p.phaseInv);
     }
 
     // --- プラグイン内プリセット保存 / 読込 (軽量参照 & 音声同梱ポータブル選択式) ---
@@ -545,6 +573,19 @@ private:
     std::atomic<float>* cachedTransMute = nullptr;
     std::atomic<float>* cachedTonalMute = nullptr;
     std::atomic<float>* cachedLayerMute = nullptr;
+
+    struct LaneMixParamPtrs
+    {
+        std::atomic<float>* pan      = nullptr;
+        std::atomic<float>* width    = nullptr;
+        std::atomic<float>* hpf      = nullptr;
+        std::atomic<float>* lpf      = nullptr;
+        std::atomic<float>* reverse  = nullptr;
+        std::atomic<float>* phaseInv = nullptr;
+    };
+    LaneMixParamPtrs cachedMix[3] {}; // 0=trans, 1=tonal, 2=layer
+    LaneMixProcessor laneMixProcessors[3];
+    std::atomic<bool> pendingReverseRefresh { false };
     std::atomic<float>* cachedSamplerMode     = nullptr;
     std::atomic<float>* cachedSamplerPolyMode = nullptr;
     std::atomic<float>* cachedSamplerRootNote = nullptr;

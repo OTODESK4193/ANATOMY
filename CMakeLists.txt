@@ -96,6 +96,7 @@ target_sources(${PROJECT_NAME} PRIVATE
     "Source/DSP/PitchShiftEngine.cpp"
     "Source/DSP/SamplerAdsr.h"
     "Source/DSP/PresetManager.h"
+    "Source/DSP/LaneMixProcessor.h"
     "Source/DSP/SampleTagAnalyzer.h"
     "Source/DSP/SampleTagAnalyzer.cpp"
     "Source/DSP/SampleFolderManager.h"

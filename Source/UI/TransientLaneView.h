@@ -138,6 +138,26 @@ public:
         addAndMakeVisible(pitchModeBtn);
         attachPitchMode = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
             processor.apvts, "transPitchMode", pitchModeBtn);
+
+        // Phase 2: MIX タブ用コントロール (PAN / WIDTH / HPF / LPF / REV / Ø)
+        setupKnob(knobPan,   lblPan,   "PAN",   AnatomyColors::accentTransient, "transPan");
+        setupKnob(knobWidth, lblWidth, "WIDTH", AnatomyColors::accentTransient, "transWidth");
+        setupKnob(knobHpf,   lblHpf,   "HPF",   AnatomyColors::accentTransient, "transHpf");
+        setupKnob(knobLpf,   lblLpf,   "LPF",   AnatomyColors::accentTransient, "transLpf");
+        attachPan   = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "transPan", knobPan);
+        attachWidth = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "transWidth", knobWidth);
+        attachHpf   = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "transHpf", knobHpf);
+        attachLpf   = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "transLpf", knobLpf);
+        AnatomyMixUi::applyMixKnobFormatters(knobPan, knobWidth, knobHpf, knobLpf);
+
+        addAndMakeVisible(revBtn);
+        addAndMakeVisible(phaseBtn);
+        attachRev   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processor.apvts, "transReverse", revBtn);
+        attachPhase = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processor.apvts, "transPhaseInv", phaseBtn);
+
+        subTabs.onTabChanged = [this](int) { applySubTabVisibility(); resized(); };
+        addAndMakeVisible(subTabs);
+        applySubTabVisibility();
     }
 
     ~TransientLaneView() override = default;
@@ -164,14 +184,28 @@ public:
         styleBtn(browseBtn, AnatomyColors::accentTransient);
         styleBtn(dirBtn,    AnatomyColors::accentTransient);
         styleBtn(resetBtn,  AnatomyColors::textDim);
-        knobPitch.setColour(juce::Slider::rotarySliderFillColourId, AnatomyColors::accentTransient);
-        knobPitch.setColour(juce::Slider::textBoxTextColourId, AnatomyColors::text);
-        knobGain.setColour(juce::Slider::rotarySliderFillColourId, AnatomyColors::accentTransient);
-        knobGain.setColour(juce::Slider::textBoxTextColourId, AnatomyColors::text);
-        lblPitch.setColour(juce::Label::textColourId, AnatomyColors::accentTransient.withAlpha(0.92f));
-        lblGain.setColour(juce::Label::textColourId, AnatomyColors::accentTransient.withAlpha(0.92f));
+        for (auto* k : { &knobPitch, &knobGain, &knobPan, &knobWidth, &knobHpf, &knobLpf })
+        {
+            k->setColour(juce::Slider::rotarySliderFillColourId, AnatomyColors::accentTransient);
+            k->setColour(juce::Slider::textBoxTextColourId, AnatomyColors::text);
+        }
+        for (auto* l : { &lblPitch, &lblGain, &lblPan, &lblWidth, &lblHpf, &lblLpf })
+            l->setColour(juce::Label::textColourId, AnatomyColors::accentTransient.withAlpha(0.92f));
+        subTabs.repaint();
+        revBtn.repaint();
+        phaseBtn.repaint();
         waveform.invalidateCache();
         repaint();
+    }
+
+    void updateMixIndicators()
+    {
+        const float pitch = processor.apvts.getRawParameterValue("transPitch")->load(std::memory_order_relaxed);
+        const float gain  = processor.apvts.getRawParameterValue("transMixGain")->load(std::memory_order_relaxed);
+        const float pMode = processor.apvts.getRawParameterValue("transPitchMode")->load(std::memory_order_relaxed);
+        const bool mainDirty = (std::abs(pitch) > 0.01f) || (std::abs(gain) > 0.01f) || (pMode >= 0.5f);
+        const bool mixDirty  = processor.isLaneMixDirty(1);
+        subTabs.setTabDirtyFlags(mainDirty, mixDirty);
     }
 
     void updateSoloState()
@@ -246,21 +280,53 @@ public:
         bx -= (gIn + (tight ? 36 : 40)); dirBtn.setBounds(bx, 5, tight ? 36 : 40, 21);
         bx -= (gIn + (tight ? 46 : 54)); browseBtn.setBounds(bx, 5, tight ? 46 : 54, 21);
 
-        waveform.setBounds(10, 35, getWidth() - 20, getHeight() - 118);
+        const int bottomH = (getHeight() < 216) ? 74 : 78;
+        waveform.setBounds(10, 35, getWidth() - 20, std::max(50, getHeight() - 35 - bottomH - 4));
 
-        int knobY = getHeight() - 78;
-        int totalW = getWidth() - 20;
-        int kw = totalW / 2;
+        const int knobY = getHeight() - bottomH;
+        const int tabW = 42;
+        subTabs.setBounds(getWidth() - 8 - tabW, knobY + 14, tabW, 46);
 
-        auto placeKnob = [&](ValueKnob& k, juce::Label& l, int index) {
-            int x = 10 + index * kw;
-            l.setBounds(x, knobY, kw, 14);
-            k.setBounds(x + (kw - 56) / 2, knobY + 15, 56, 56);
-        };
+        const int totalW = getWidth() - 20 - tabW - 8;
+        const int knobSize = (getHeight() < 216) ? 52 : 56;
+        const int lblH = (getHeight() < 216) ? 12 : 14;
 
-        placeKnob(knobPitch, lblPitch, 0);
-        placeKnob(knobGain,  lblGain,  1);
-        pitchModeBtn.setBounds(knobPitch.getRight() + 8, knobY + 29, 68, 22);
+        if (subTabs.getActiveTab() == 0)
+        {
+            const int halfArea = (totalW - 76) / 2;
+            const int pX = 10 + (halfArea - knobSize - 70) / 2;
+            const int pitchX = std::max(14, pX);
+            lblPitch.setBounds(pitchX - 4, knobY, knobSize + 8, lblH);
+            knobPitch.setBounds(pitchX, knobY + lblH + 1, knobSize, knobSize);
+            pitchModeBtn.setBounds(knobPitch.getRight() + 6, knobY + lblH + (knobSize - 22) / 2, 66, 22);
+
+            const int gainX = 10 + halfArea + (halfArea - knobSize) / 2;
+            lblGain.setBounds(gainX - 4, knobY, knobSize + 8, lblH);
+            knobGain.setBounds(gainX, knobY + lblH + 1, knobSize, knobSize);
+
+            const int utilX = 10 + totalW - 70;
+            revBtn.setBounds(utilX, knobY + lblH + (knobSize - 22) / 2, 40, 22);
+            phaseBtn.setBounds(utilX + 43, knobY + lblH + (knobSize - 22) / 2, 26, 22);
+        }
+        else
+        {
+            const int utilW = 46;
+            const int knobBayW = totalW - utilW - 6;
+            const int kw = knobBayW / 4;
+            auto placeMix = [&](ValueKnob& k, juce::Label& l, int idx) {
+                const int x = 10 + idx * kw;
+                l.setBounds(x, knobY, kw, lblH);
+                k.setBounds(x + (kw - knobSize) / 2, knobY + lblH + 1, knobSize, knobSize);
+            };
+            placeMix(knobPan,   lblPan,   0);
+            placeMix(knobWidth, lblWidth, 1);
+            placeMix(knobHpf,   lblHpf,   2);
+            placeMix(knobLpf,   lblLpf,   3);
+
+            const int ux = 10 + knobBayW + 4;
+            revBtn.setBounds(ux, knobY + 14, utilW, 21);
+            phaseBtn.setBounds(ux, knobY + 39, utilW, 21);
+        }
     }
 
     void mouseDown(const juce::MouseEvent&) override
@@ -402,17 +468,37 @@ private:
     CompactPillToggle soloToggle{ "S", [] { return AnatomyColors::accentTransient; }, "Solo Transient lane" };
     GlowToggle snapToggle{ "SNAP", [] { return AnatomyColors::mint; }, GlowToggle::IconKind::ZeroCross };
 
+    void applySubTabVisibility()
+    {
+        const bool isMain = (subTabs.getActiveTab() == 0);
+        knobPitch.setVisible(isMain); lblPitch.setVisible(isMain);
+        knobGain.setVisible(isMain);  lblGain.setVisible(isMain);
+        pitchModeBtn.setVisible(isMain);
+        knobPan.setVisible(!isMain);   lblPan.setVisible(!isMain);
+        knobWidth.setVisible(!isMain); lblWidth.setVisible(!isMain);
+        knobHpf.setVisible(!isMain);   lblHpf.setVisible(!isMain);
+        knobLpf.setVisible(!isMain);   lblLpf.setVisible(!isMain);
+    }
+
     ValueKnob knobPitch;
     ValueKnob knobGain;
     PitchModeToggle pitchModeBtn{ [] { return AnatomyColors::accentTransient; } };
 
+    ValueKnob knobPan, knobWidth, knobHpf, knobLpf;
+    CompactModeButton revBtn  { "REV", [] { return AnatomyColors::accentTransient; }, "Reverse Transient audio buffer" };
+    CompactModeButton phaseBtn{ juce::String::fromUTF8("Ø"), [] { return AnatomyColors::accentTransient; }, "Invert Transient polarity (180 deg)" };
+    LaneSubTabBar subTabs{ [] { return AnatomyColors::accentTransient; }, true };
+
     juce::Label lblPitch;
     juce::Label lblGain;
+    juce::Label lblPan, lblWidth, lblHpf, lblLpf;
 
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachPitch;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachGain;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachPitchMode;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachMute;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachPan, attachWidth, attachHpf, attachLpf;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachRev, attachPhase;
 
     std::unique_ptr<juce::FileChooser> fileChooser;
 

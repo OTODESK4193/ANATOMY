@@ -140,6 +140,28 @@ public:
         addAndMakeVisible(pitchModeBtn);
         attachPitchMode = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
             processor.apvts, "layerPitchMode", pitchModeBtn);
+
+        // Phase 2: MIX タブ用コントロール (PAN / WIDTH / HPF / LPF / REV / Ø)
+        setupKnob(knobPan,   lblPan,   "PAN", AnatomyColors::peach, "layerPan");
+        setupKnob(knobWidth, lblWidth, "WID", AnatomyColors::peach, "layerWidth");
+        setupKnob(knobHpf,   lblHpf,   "HPF", AnatomyColors::peach, "layerHpf");
+        setupKnob(knobLpf,   lblLpf,   "LPF", AnatomyColors::peach, "layerLpf");
+        for (auto* k : { &knobPan, &knobWidth, &knobHpf, &knobLpf })
+            k->setTextBoxStyle(juce::Slider::TextBoxBelow, false, 46, 12);
+        attachPan   = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "layerPan", knobPan);
+        attachWidth = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "layerWidth", knobWidth);
+        attachHpf   = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "layerHpf", knobHpf);
+        attachLpf   = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.apvts, "layerLpf", knobLpf);
+        AnatomyMixUi::applyMixKnobFormatters(knobPan, knobWidth, knobHpf, knobLpf);
+
+        addAndMakeVisible(revBtn);
+        addAndMakeVisible(phaseBtn);
+        attachRev   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processor.apvts, "layerReverse", revBtn);
+        attachPhase = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processor.apvts, "layerPhaseInv", phaseBtn);
+
+        subTabs.onTabChanged = [this](int) { applySubTabVisibility(); resized(); };
+        addAndMakeVisible(subTabs);
+        applySubTabVisibility();
     }
 
     ~LayerLaneView() override = default;
@@ -160,15 +182,29 @@ public:
         styleBtn(browseBtn, AnatomyColors::peach);
         styleBtn(dirBtn,    AnatomyColors::peach);
         styleBtn(resetBtn,  AnatomyColors::textDim);
-        for (auto* k : { &knobOffset, &knobPitch, &knobGain })
+        for (auto* k : { &knobOffset, &knobPitch, &knobGain, &knobPan, &knobWidth, &knobHpf, &knobLpf })
         {
             k->setColour(juce::Slider::rotarySliderFillColourId, AnatomyColors::peach);
             k->setColour(juce::Slider::textBoxTextColourId, AnatomyColors::text);
         }
-        for (auto* l : { &lblOffset, &lblPitch, &lblGain })
+        for (auto* l : { &lblOffset, &lblPitch, &lblGain, &lblPan, &lblWidth, &lblHpf, &lblLpf })
             l->setColour(juce::Label::textColourId, AnatomyColors::peach.withAlpha(0.92f));
+        subTabs.repaint();
+        revBtn.repaint();
+        phaseBtn.repaint();
         waveform.invalidateCache();
         repaint();
+    }
+
+    void updateMixIndicators()
+    {
+        const float off   = processor.apvts.getRawParameterValue("layerOffset")->load(std::memory_order_relaxed);
+        const float pitch = processor.apvts.getRawParameterValue("layerPitch")->load(std::memory_order_relaxed);
+        const float gain  = processor.apvts.getRawParameterValue("layerGain")->load(std::memory_order_relaxed);
+        const float pMode = processor.apvts.getRawParameterValue("layerPitchMode")->load(std::memory_order_relaxed);
+        const bool mainDirty = (std::abs(off) > 0.1f) || (std::abs(pitch) > 0.01f) || (std::abs(gain) > 0.01f) || (pMode < 0.5f);
+        const bool mixDirty  = processor.isLaneMixDirty(3);
+        subTabs.setTabDirtyFlags(mainDirty, mixDirty);
     }
 
     void updateSoloState()
@@ -240,26 +276,53 @@ public:
         bx -= (gIn + (tight ? 36 : 40)); dirBtn.setBounds(bx, 5, tight ? 36 : 40, 21);
         bx -= (gIn + (tight ? 46 : 54)); browseBtn.setBounds(bx, 5, tight ? 46 : 54, 21);
 
-        const bool compactV = (getHeight() < 138);
-        const int knobW = compactV ? 52 : 56;
-        const int knobGap = 6;
-        const int knobAreaW = knobW * 3 + knobGap * 2;
-        const int knobAreaX = getWidth() - knobAreaW - 10;
-        const int knobY = compactV ? 32 : 35;
-        const int lblH = compactV ? 12 : 14;
-        const int btnH = compactV ? 18 : 20;
+        const int bayW = 206;
+        const int bayX = getWidth() - bayW - 10;
 
-        lblOffset.setBounds(knobAreaX, knobY, knobW, lblH);
-        knobOffset.setBounds(knobAreaX, knobY + lblH + 1, knobW, knobW);
+        // 上段ユーティリティ行: [ REV | Ø ]      [ MAIN | MIX ]
+        const int utilY = 33;
+        const int utilH = 16;
+        revBtn.setBounds(bayX + 2, utilY, 34, utilH);
+        phaseBtn.setBounds(bayX + 38, utilY, 24, utilH);
+        subTabs.setBounds(bayX + bayW - 80, utilY, 78, utilH);
 
-        lblPitch.setBounds(knobAreaX + knobW + knobGap, knobY, knobW, lblH);
-        knobPitch.setBounds(knobAreaX + knobW + knobGap, knobY + lblH + 1, knobW, knobW);
-        pitchModeBtn.setBounds(knobPitch.getX() - (compactV ? 8 : 6), knobPitch.getBottom() + (compactV ? 2 : 3), 68, btnH);
+        if (subTabs.getActiveTab() == 0)
+        {
+            const int knobSize = 50;
+            const int knobGap = 10;
+            const int startX = bayX + (bayW - (knobSize * 3 + knobGap * 2)) / 2;
+            const int ky = 52;
+            const int lblH = 11;
 
-        lblGain.setBounds(knobAreaX + (knobW + knobGap) * 2, knobY, knobW, lblH);
-        knobGain.setBounds(knobAreaX + (knobW + knobGap) * 2, knobY + lblH + 1, knobW, knobW);
+            lblOffset.setBounds(startX, ky, knobSize, lblH);
+            knobOffset.setBounds(startX, ky + lblH, knobSize, knobSize);
 
-        int waveW = knobAreaX - 18;
+            lblPitch.setBounds(startX + knobSize + knobGap, ky, knobSize, lblH);
+            knobPitch.setBounds(startX + knobSize + knobGap, ky + lblH, knobSize, knobSize);
+            pitchModeBtn.setBounds(knobPitch.getX() - 9, knobPitch.getBottom() + 1, 68, 17);
+
+            lblGain.setBounds(startX + (knobSize + knobGap) * 2, ky, knobSize, lblH);
+            knobGain.setBounds(startX + (knobSize + knobGap) * 2, ky + lblH, knobSize, knobSize);
+        }
+        else
+        {
+            const int kw = 49;
+            const int kh = 54;
+            const int kg = 3;
+            const int ky = 58;
+            const int lblH = 12;
+            auto placeMix = [&](ValueKnob& k, juce::Label& l, int idx) {
+                const int x = bayX + idx * (kw + kg);
+                l.setBounds(x, ky, kw, lblH);
+                k.setBounds(x, ky + lblH + 1, kw, kh);
+            };
+            placeMix(knobPan,   lblPan,   0);
+            placeMix(knobWidth, lblWidth, 1);
+            placeMix(knobHpf,   lblHpf,   2);
+            placeMix(knobLpf,   lblLpf,   3);
+        }
+
+        const int waveW = std::max(120, bayX - 18);
         waveform.setBounds(10, 35, waveW, getHeight() - 43);
     }
 
@@ -399,20 +462,42 @@ private:
     CompactPillToggle soloToggle{ "S", [] { return AnatomyColors::peach; }, "Solo Layer lane" };
     GlowToggle snapToggle{ "SNAP", [] { return AnatomyColors::mint; }, GlowToggle::IconKind::ZeroCross };
 
+    void applySubTabVisibility()
+    {
+        const bool isMain = (subTabs.getActiveTab() == 0);
+        knobOffset.setVisible(isMain); lblOffset.setVisible(isMain);
+        knobPitch.setVisible(isMain);  lblPitch.setVisible(isMain);
+        knobGain.setVisible(isMain);   lblGain.setVisible(isMain);
+        pitchModeBtn.setVisible(isMain);
+
+        knobPan.setVisible(!isMain);   lblPan.setVisible(!isMain);
+        knobWidth.setVisible(!isMain); lblWidth.setVisible(!isMain);
+        knobHpf.setVisible(!isMain);   lblHpf.setVisible(!isMain);
+        knobLpf.setVisible(!isMain);   lblLpf.setVisible(!isMain);
+    }
+
     ValueKnob knobOffset;
     ValueKnob knobPitch;
     ValueKnob knobGain;
     PitchModeToggle pitchModeBtn{ [] { return AnatomyColors::peach; } };
 
+    ValueKnob knobPan, knobWidth, knobHpf, knobLpf;
+    CompactModeButton revBtn  { "REV", [] { return AnatomyColors::peach; }, "Reverse Layer audio buffer" };
+    CompactModeButton phaseBtn{ juce::String::fromUTF8("Ø"), [] { return AnatomyColors::peach; }, "Invert Layer polarity (180 deg)" };
+    LaneSubTabBar subTabs{ [] { return AnatomyColors::peach; }, false };
+
     juce::Label lblOffset;
     juce::Label lblPitch;
     juce::Label lblGain;
+    juce::Label lblPan, lblWidth, lblHpf, lblLpf;
 
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachOffset;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachPitch;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachGain;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachPitchMode;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachMute;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachPan, attachWidth, attachHpf, attachLpf;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachRev, attachPhase;
 
     std::unique_ptr<juce::FileChooser> fileChooser;
 

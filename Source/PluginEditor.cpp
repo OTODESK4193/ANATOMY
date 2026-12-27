@@ -633,6 +633,9 @@ void AnatomyAudioProcessorEditor::timerCallback()
 
     separationBar.syncFromProcessor();
     fxRackView.synchronizeDetailsFromParameters();
+    transientLane.updateMixIndicators();
+    tonalLane.updateMixIndicators();
+    layerLane.updateMixIndicators();
 
     // 6B: ロックフリー読み取り専用テレメトリ取得 (ピーク & 4レーン再生位置)
     float expandedPlayheadMs = -1.0f;
@@ -1121,8 +1124,8 @@ void AnatomyAudioProcessorEditor::resized()
     const int baseContentH = kFullMixH + kLanesH + kFxH; // 642
     const int deltaH = contentH - baseContentH;
 
-    const int fullMixH = std::max(128, kFullMixH + static_cast<int>(std::round(deltaH * 0.17f)));
-    const int fxH      = std::max(252, kFxH      + static_cast<int>(std::round(deltaH * 0.28f)));
+    const int fullMixH = std::max(136, kFullMixH + static_cast<int>(std::round(deltaH * 0.17f)));
+    const int fxH      = std::max(248, kFxH      + static_cast<int>(std::round(deltaH * 0.28f)));
     const int lanesH   = std::max(196, contentH - fullMixH - fxH);
 
     int curY = kHeaderH + 4;
